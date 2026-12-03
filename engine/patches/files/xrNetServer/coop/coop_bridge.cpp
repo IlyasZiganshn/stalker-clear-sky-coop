@@ -2,6 +2,7 @@
 
 #include "coop/coop_bridge.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -10,7 +11,9 @@
 #include <vector>
 
 #include "coopnet/app_message.h"
+#include "coopnet/coop_event.h"
 #include "coopnet/input.h"
+#include "coopnet/nat_punch.h"
 #include "coopnet/net.h"
 #include "coopnet/peer.h"
 #include "coopnet/player_interp.h"
@@ -84,6 +87,18 @@ struct Bridge
     u32 autoDumpLimit = 0;
     char targetLevel[64] = "";
     bool hasTargetLevel = false;
+    coopnet::PlayerStatus localStatus;
+    u32 localStatusSentMs = 0;
+    bool localStatusDirty = false;
+    std::vector<coopnet::PlayerStatus> peerStatuses;
+    std::deque<coopnet::CoopEvent> incomingEvents;
+    struct PunchTarget
+    {
+        coopnet::Endpoint endpoint;
+        u32 expiresAtMs = 0;
+        u32 lastSentMs = 0;
+    };
+    std::vector<PunchTarget> punchTargets;
 };
 
 static_assert(coop::kCoopSpawnBlobMax == coopnet::kMaxSpawnBytes,
@@ -134,15 +149,65 @@ void rememberChat(const coopnet::AppMessage& message)
         return;
     }
 
-    // The host knows the names from the handshake; a client only has net_ids.
+    // Lookup peer name from known statuses first (works on both host and clients).
     std::string name;
-    if (b.server)
+    for (const auto& st : b.peerStatuses)
+    {
+        if (st.netId == message.sender && !st.name.empty())
+        {
+            name = st.name;
+            break;
+        }
+    }
+    if (name.empty() && b.server)
         name = b.server->nameOfNetId(message.sender);
     if (!name.empty())
         std::snprintf(b.lastChat, sizeof(b.lastChat), "%s: %s", name.c_str(), message.text.c_str());
     else
         std::snprintf(b.lastChat, sizeof(b.lastChat), "player %u: %s",
             unsigned(message.sender), message.text.c_str());
+}
+
+void upsertPeerStatus(Bridge& b, const coopnet::PlayerStatus& status)
+{
+    for (auto& existing : b.peerStatuses)
+    {
+        if (existing.netId == status.netId)
+        {
+            existing = status;
+            return;
+        }
+    }
+    b.peerStatuses.push_back(status);
+}
+
+void forgetPeerStatus(Bridge& b, u32 netId)
+{
+    for (auto it = b.peerStatuses.begin(); it != b.peerStatuses.end();)
+        it = (it->netId == netId) ? b.peerStatuses.erase(it) : it + 1;
+}
+
+void enqueueIncomingEvent(Bridge& b, coopnet::CoopEvent ev)
+{
+    b.incomingEvents.push_back(std::move(ev));
+    while (b.incomingEvents.size() > 2048)
+        b.incomingEvents.pop_front();
+}
+
+coopnet::PlayerStatus makeSelfStatus(const Bridge& b)
+{
+    coopnet::PlayerStatus st = b.localStatus;
+    if (b.server)
+    {
+        st.netId = kHostNetId;
+        st.slot = 0;
+    }
+    else if (b.client && b.client->state() == coopnet::PeerState::Joined)
+    {
+        st.netId = b.client->netId();
+    }
+    st.name = b.playerName;
+    return st;
 }
 
 void rememberRemote(Bridge& b, const coopnet::PlayerState& state, u32 nowMs)
@@ -328,6 +393,7 @@ void handleAppMessage(Bridge& b, const coopnet::Session::Delivery& delivery,
     if (coopnet::decodePlayerGone(delivery.payload.data(), delivery.payload.size(), goneNetId))
     {
         forgetRemote(b, goneNetId);
+        forgetPeerStatus(b, goneNetId);
         return;
     }
 
@@ -370,6 +436,59 @@ void handleAppMessage(Bridge& b, const coopnet::Session::Delivery& delivery,
         forgetRemote(b, goneNetId);
         removeKnownSpawn(b, goneNetId);
         queueDespawn(b, goneNetId);
+        return;
+    }
+
+    coopnet::CoopEvent scriptEvent;
+    if (coopnet::decodeCoopEvent(delivery.payload.data(), delivery.payload.size(), scriptEvent))
+    {
+        if (b.server && from != nullptr)
+        {
+            const u32 senderId = b.server->netIdOf(*from);
+            if (senderId == 0)
+                return;
+            scriptEvent.senderNetId = senderId;
+            std::vector<std::uint8_t> wire;
+            if (coopnet::encodeCoopEvent(scriptEvent, wire))
+                b.server->broadcastExcept(*from, coopnet::Channel::Control, wire);
+            enqueueIncomingEvent(b, std::move(scriptEvent));
+            return;
+        }
+        if (b.client && scriptEvent.senderNetId == b.client->netId())
+            return;
+        enqueueIncomingEvent(b, std::move(scriptEvent));
+        return;
+    }
+
+    coopnet::PlayerStatus peerStatus;
+    if (coopnet::decodePlayerStatus(delivery.payload.data(), delivery.payload.size(), peerStatus))
+    {
+        if (b.server && from != nullptr)
+        {
+            const u32 senderId = b.server->netIdOf(*from);
+            if (senderId == 0)
+                return;
+            peerStatus.netId = senderId;
+            const u8 rawSlot = b.server->slotOfNetId(senderId);
+            peerStatus.slot = (rawSlot == 0xFF) ? 0 : static_cast<u8>(rawSlot + 1);
+            if (peerStatus.name.empty())
+                peerStatus.name = b.server->nameOfNetId(senderId);
+            upsertPeerStatus(b, peerStatus);
+            std::vector<std::uint8_t> wire;
+            if (coopnet::encodePlayerStatus(peerStatus, wire))
+                b.server->broadcast(coopnet::Channel::Control, wire);
+            return;
+        }
+        if (b.client)
+        {
+            if (peerStatus.netId == b.client->netId())
+            {
+                b.localStatus.slot = peerStatus.slot;
+                return;
+            }
+            upsertPeerStatus(b, peerStatus);
+        }
+        return;
     }
 }
 
@@ -432,6 +551,12 @@ void BridgeStop()
     b.autoDumpLimit = 0;
     b.targetLevel[0] = 0;
     b.hasTargetLevel = false;
+    b.localStatus = coopnet::PlayerStatus{};
+    b.localStatusSentMs = 0;
+    b.localStatusDirty = false;
+    b.peerStatuses.clear();
+    b.incomingEvents.clear();
+    b.punchTargets.clear();
     resetLevelState(b);
     std::snprintf(b.status, sizeof(b.status), "coop: off");
 }
@@ -519,6 +644,9 @@ bool BridgeStartClient(pcstr host, u16 port)
     }
 
     b.serverEndpoint = endpoint;
+    std::vector<std::uint8_t> punch;
+    coopnet::encodePunchProbe(kBuildHash, punch);
+    b.socket->sendTo(endpoint, punch.data(), punch.size());
     std::snprintf(b.status, sizeof(b.status), "coop: connecting to %s", endpoint.toString().c_str());
     return true;
 }
@@ -537,10 +665,42 @@ void BridgeTick(u32 nowMs)
         const std::int32_t received = b.socket->receiveFrom(buffer, sizeof(buffer), from);
         if (received < 0)
             break;
+        if (coopnet::isPunchProbe(buffer, static_cast<std::size_t>(received)))
+        {
+            if (b.server && !b.server->isJoined(from))
+            {
+                std::vector<std::uint8_t> ackPunch;
+                coopnet::encodePunchProbe(kBuildHash, ackPunch);
+                b.socket->sendTo(from, ackPunch.data(), ackPunch.size());
+            }
+            continue;
+        }
         if (b.server)
             b.server->onDatagram(from, buffer, static_cast<std::size_t>(received), nowMs);
         else if (b.client)
             b.client->onDatagram(buffer, static_cast<std::size_t>(received), nowMs);
+    }
+
+    if (!b.punchTargets.empty())
+    {
+        std::vector<std::uint8_t> punch;
+        coopnet::encodePunchProbe(kBuildHash, punch);
+        for (auto it = b.punchTargets.begin(); it != b.punchTargets.end();)
+        {
+            const bool expired = static_cast<s32>(it->expiresAtMs - nowMs) <= 0;
+            const bool alreadyJoined = b.server && b.server->isJoined(it->endpoint);
+            if (expired || alreadyJoined)
+            {
+                it = b.punchTargets.erase(it);
+                continue;
+            }
+            if (it->lastSentMs == 0 || (nowMs - it->lastSentMs) >= 150)
+            {
+                b.socket->sendTo(it->endpoint, punch.data(), punch.size());
+                it->lastSentMs = nowMs;
+            }
+            ++it;
+        }
     }
 
     if (b.server)
@@ -555,6 +715,7 @@ void BridgeTick(u32 nowMs)
             {
                 Msg("* coop: peer %u left", event.netId);
                 forgetRemote(b, event.netId);
+                forgetPeerStatus(b, event.netId);
                 forgetInput(b, event.netId);
                 removeKnownSpawn(b, event.netId);
                 queueDespawn(b, event.netId);
@@ -568,8 +729,10 @@ void BridgeTick(u32 nowMs)
             // A fresh peer gets the level, clock and every known spawn right
             // away, so a late joiner sees players who were already in world.
             const std::string name = b.server->nameOfNetId(event.netId);
-            Msg("* coop: peer %u ('%s') joined", event.netId,
-                name.empty() ? "?" : name.c_str());
+            const u8 rawSlot = b.server->slotOfNetId(event.netId);
+            const u8 assignedSlot = (rawSlot == 0xFF) ? 0 : static_cast<u8>(rawSlot + 1);
+            Msg("* coop: peer %u ('%s') joined in slot %u", event.netId,
+                name.empty() ? "?" : name.c_str(), unsigned(assignedSlot));
             std::vector<std::uint8_t> wire;
             if (b.hasLocalWorld && coopnet::encodeWorldInfo(b.localWorld, wire))
                 b.server->send(event.endpoint, coopnet::Channel::Control, wire);
@@ -585,6 +748,34 @@ void BridgeTick(u32 nowMs)
             {
                 if (coopnet::encodeSpawn(known, wire))
                     b.server->send(event.endpoint, coopnet::Channel::Control, wire);
+            }
+            // Sync host & existing peer statuses so everyone learns names, slots & skins immediately.
+            coopnet::PlayerStatus hostStatus = makeSelfStatus(b);
+            if (coopnet::encodePlayerStatus(hostStatus, wire))
+                b.server->send(event.endpoint, coopnet::Channel::Control, wire);
+            for (const auto& peerSt : b.peerStatuses)
+            {
+                if (coopnet::encodePlayerStatus(peerSt, wire))
+                    b.server->send(event.endpoint, coopnet::Channel::Control, wire);
+            }
+            coopnet::PlayerStatus joinedStatus;
+            joinedStatus.netId = event.netId;
+            joinedStatus.slot = assignedSlot;
+            joinedStatus.name = name;
+            upsertPeerStatus(b, joinedStatus);
+            if (coopnet::encodePlayerStatus(joinedStatus, wire))
+                b.server->broadcast(coopnet::Channel::Control, wire);
+        }
+
+        if (b.localStatusDirty || b.localStatusSentMs == 0 || nowMs - b.localStatusSentMs >= 1000)
+        {
+            coopnet::PlayerStatus hostStatus = makeSelfStatus(b);
+            std::vector<std::uint8_t> wire;
+            if (coopnet::encodePlayerStatus(hostStatus, wire))
+            {
+                b.server->broadcast(coopnet::Channel::Control, wire);
+                b.localStatusSentMs = nowMs;
+                b.localStatusDirty = false;
             }
         }
 
@@ -703,6 +894,18 @@ void BridgeTick(u32 nowMs)
                 if (coopnet::encodeWorldInfo(b.localWorld, wire) &&
                     b.client->send(coopnet::Channel::Control, wire))
                     b.worldSent = true;
+            }
+
+            if (b.localStatusDirty || b.localStatusSentMs == 0 || nowMs - b.localStatusSentMs >= 1000)
+            {
+                coopnet::PlayerStatus st = makeSelfStatus(b);
+                std::vector<std::uint8_t> wire;
+                if (st.netId != 0 && coopnet::encodePlayerStatus(st, wire) &&
+                    b.client->send(coopnet::Channel::Control, wire))
+                {
+                    b.localStatusSentMs = nowMs;
+                    b.localStatusDirty = false;
+                }
             }
 
             if (b.levelMismatch)
@@ -1066,6 +1269,11 @@ void BridgeSetWorldInfo(pcstr levelName, u64 gameTimeMs)
     }
 }
 
+void BridgeOnLevelStop()
+{
+    resetLevelState(state());
+}
+
 bool BridgeTakeLevelChange(char* out, u32 capacity)
 {
     Bridge& b = state();
@@ -1101,6 +1309,14 @@ bool BridgePeerName(u32 netId, char* out, u32 capacity)
     if (out == nullptr || capacity == 0)
         return false;
     out[0] = 0;
+    for (const auto& st : b.peerStatuses)
+    {
+        if (st.netId == netId && !st.name.empty())
+        {
+            std::snprintf(out, capacity, "%s", st.name.c_str());
+            return true;
+        }
+    }
     if (b.server == nullptr)
         return false;
 
@@ -1114,5 +1330,200 @@ bool BridgePeerName(u32 netId, char* out, u32 capacity)
 pcstr BridgeStatus()
 {
     return state().status;
+}
+
+u32 BridgeLocalNetId()
+{
+    Bridge& b = state();
+    if (b.server)
+        return kHostNetId;
+    if (b.client && b.client->state() == coopnet::PeerState::Joined)
+        return b.client->netId();
+    return 0;
+}
+
+pcstr BridgeLocalPlayerName()
+{
+    return state().playerName;
+}
+
+u8 BridgeLocalSlot()
+{
+    Bridge& b = state();
+    if (b.server)
+        return 0;
+    return b.localStatus.slot;
+}
+
+void BridgeSetLocalStatus(float health, bool downed, pcstr skinVisual)
+{
+    Bridge& b = state();
+    const float clampedHp = health < 0.f ? 0.f : (health > 1.f ? 1.f : health);
+    const std::uint8_t downedByte = downed ? 1 : 0;
+    const std::string nextSkin = (skinVisual != nullptr) ? skinVisual : b.localStatus.skinVisual;
+
+    if (std::abs(b.localStatus.health - clampedHp) > 0.01f ||
+        b.localStatus.downed != downedByte ||
+        b.localStatus.skinVisual != nextSkin)
+    {
+        b.localStatus.health = clampedHp;
+        b.localStatus.downed = downedByte;
+        if (nextSkin.size() <= coopnet::kMaxSkinVisualBytes)
+            b.localStatus.skinVisual = nextSkin;
+        b.localStatusDirty = true;
+    }
+}
+
+u32 BridgeGetPeerStatuses(RemotePeerStatus* out, u32 capacity)
+{
+    Bridge& b = state();
+    if (out == nullptr || capacity == 0)
+        return 0;
+
+    u32 written = 0;
+    for (const auto& st : b.peerStatuses)
+    {
+        if (written >= capacity)
+            break;
+        RemotePeerStatus& dst = out[written++];
+        dst = RemotePeerStatus{};
+        dst.netId = st.netId;
+        dst.slot = st.slot;
+        dst.health = st.health;
+        dst.downed = (st.downed != 0);
+        std::snprintf(dst.name, sizeof(dst.name), "%s", st.name.c_str());
+        std::snprintf(dst.skinVisual, sizeof(dst.skinVisual), "%s", st.skinVisual.c_str());
+    }
+    return written;
+}
+
+bool BridgeGetPeerStatus(u32 netId, RemotePeerStatus* out)
+{
+    Bridge& b = state();
+    if (netId == 0 || out == nullptr)
+        return false;
+    for (const auto& st : b.peerStatuses)
+    {
+        if (st.netId == netId)
+        {
+            *out = RemotePeerStatus{};
+            out->netId = st.netId;
+            out->slot = st.slot;
+            out->health = st.health;
+            out->downed = (st.downed != 0);
+            std::snprintf(out->name, sizeof(out->name), "%s", st.name.c_str());
+            std::snprintf(out->skinVisual, sizeof(out->skinVisual), "%s", st.skinVisual.c_str());
+            return true;
+        }
+    }
+    return false;
+}
+
+bool BridgeSendEvent(u8 opcode, const void* payload, u32 payloadLen)
+{
+    Bridge& b = state();
+    if (payloadLen > kCoopEventPayloadMax)
+        return false;
+    if (payloadLen > 0 && payload == nullptr)
+        return false;
+
+    coopnet::CoopEvent ev;
+    ev.opcode = opcode;
+    if (payloadLen > 0)
+    {
+        const auto* bytes = static_cast<const std::uint8_t*>(payload);
+        ev.payload.assign(bytes, bytes + payloadLen);
+    }
+
+    if (b.client)
+    {
+        if (b.client->state() != coopnet::PeerState::Joined)
+            return false;
+        ev.senderNetId = b.client->netId();
+        std::vector<std::uint8_t> wire;
+        if (!coopnet::encodeCoopEvent(ev, wire))
+            return false;
+        return b.client->send(coopnet::Channel::Control, wire);
+    }
+
+    if (b.server)
+    {
+        ev.senderNetId = kHostNetId;
+        std::vector<std::uint8_t> wire;
+        if (!coopnet::encodeCoopEvent(ev, wire))
+            return false;
+        b.server->broadcast(coopnet::Channel::Control, wire);
+        return true;
+    }
+
+    return false;
+}
+
+bool BridgeTakeEvent(CoopScriptEvent* out)
+{
+    Bridge& b = state();
+    if (out == nullptr || b.incomingEvents.empty())
+        return false;
+    const coopnet::CoopEvent& front = b.incomingEvents.front();
+    *out = CoopScriptEvent{};
+    out->opcode = front.opcode;
+    out->senderNetId = front.senderNetId;
+    const u32 len = static_cast<u32>(front.payload.size());
+    out->payloadLen = len <= kCoopEventPayloadMax ? len : kCoopEventPayloadMax;
+    if (out->payloadLen > 0)
+        std::memcpy(out->payload, front.payload.data(), out->payloadLen);
+    out->payload[out->payloadLen] = 0;
+    b.incomingEvents.pop_front();
+    return true;
+}
+
+bool BridgePunchPeer(pcstr host, u16 port)
+{
+    Bridge& b = state();
+    if (!b.socket || !host || !host[0] || port == 0)
+        return false;
+
+    coopnet::Endpoint ep;
+    if (xr_stricmp(host, "localhost") == 0)
+        ep = coopnet::Endpoint::loopback(port);
+    else if (!coopnet::Endpoint::parse(host, port, ep))
+        return false;
+
+    std::vector<std::uint8_t> punch;
+    coopnet::encodePunchProbe(kBuildHash, punch);
+    b.socket->sendTo(ep, punch.data(), punch.size());
+
+    const u32 expires = b.nowMs + 10000;
+    for (auto& existing : b.punchTargets)
+    {
+        if (existing.endpoint == ep)
+        {
+            existing.expiresAtMs = expires;
+            existing.lastSentMs = b.nowMs;
+            return true;
+        }
+    }
+    b.punchTargets.push_back({ ep, expires, b.nowMs });
+    return true;
+}
+
+bool BridgeDiscoverPublicEndpoint(pcstr stunIp, u16 stunPort,
+    char* outEndpoint, u32 capacity, u32 timeoutMs)
+{
+    if (!stunIp || !stunIp[0] || stunPort == 0 || !outEndpoint || capacity == 0)
+        return false;
+    outEndpoint[0] = 0;
+
+    coopnet::NetworkScope netScope;
+    if (!netScope.ok())
+        return false;
+
+    coopnet::Endpoint mapped{};
+    if (!coopnet::discoverPublicEndpoint(stunIp, stunPort, 0, mapped,
+            timeoutMs > 0 ? timeoutMs : 1500))
+        return false;
+
+    std::snprintf(outEndpoint, capacity, "%s", mapped.toString().c_str());
+    return true;
 }
 } // namespace coop

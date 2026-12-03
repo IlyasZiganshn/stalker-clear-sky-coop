@@ -1,0 +1,45 @@
+diff --git a/src/xrGame/Actor.cpp b/src/xrGame/Actor.cpp
+--- a/src/xrGame/Actor.cpp
++++ b/src/xrGame/Actor.cpp
+@@ -709,6 +709,7 @@ void CActor::Hit(SHit* pHDS)
+                 HDS.boneID
+             );
+         }
++        coop::AdjustIncomingHit(this, HDS.power);
+         inherited::Hit(&HDS);
+     }
+     else
+@@ -849,6 +850,9 @@ void CActor::HitSignal(float perc, Fvector& vLocalDir, IGameObject* who, s16 ele
+ void start_tutorial(LPCSTR name);
+ void CActor::Die(IGameObject* who)
+ {
++    if (coop::ShouldPreventDeath(this, who))
++        return;
++
+ #ifdef DEBUG
+     Msg("--- Actor [%s] dies !", this->Name());
+ #endif // #ifdef DEBUG
+@@ -1523,6 +1527,8 @@ void CActor::shedule_Update(u32 DT)
+                 else
+                 {
+                     m_sDefaultObjAction = nullptr;
+                 }
+             }
++            if (m_pPersonWeLookingAt && coop::IsRemoteDollDowned(m_pPersonWeLookingAt->object_id()))
++                m_sDefaultObjAction = "Hold [USE] Revive Partner";
+         }
+     }
+diff --git a/src/xrGame/ActorInput.cpp b/src/xrGame/ActorInput.cpp
+--- a/src/xrGame/ActorInput.cpp
++++ b/src/xrGame/ActorInput.cpp
+@@ -654,6 +654,10 @@ void CActor::ActorUse()
+         CGameObject::u_EventSend(P);
+         return;
+     }
++
++    if ((m_pPersonWeLookingAt && coop::IsRemoteDollDowned(m_pPersonWeLookingAt->object_id())) ||
++        (m_pObjectWeLookingAt && coop::IsRemoteDollDowned(m_pObjectWeLookingAt->ID())))
++        return;
+ 
+     if (!psActorFlags.test(AF_MULTI_ITEM_PICKUP))
+         m_bPickupMode = true;

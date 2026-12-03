@@ -58,3 +58,76 @@ RTT на loopback отражает шаг циклов демо, а не сет�
 | Синхронизация ориентации и прицеливания | Передавался только Yaw; оружие и торс смотрели прямо | Передаются Yaw и Pitch; привязаны `Orientation`, `UnaffectedOrientation`, `cam_Active` | Полное соответствие направления взгляда и прицела оружия |
 | Взаимодействие на 'F' с куклой | Вылет `ai().alife().objects().object(id)` | `CUIGameSP::StartCarBody` с `invOwner` | Открывается окно обмена предметами без крашей |
 | Unit-тесты (`coopnet_tests.exe`) | 195/195 pass | 195/195 pass (включая Pitch wire roundtrip и interp) | 100% OK |
+
+## 5. Финальная сборка и проверка player package (2026-11-30)
+
+Стенд: Windows x64, две независимые распаковки
+`release\ClearSkyCoop_Player_Setup.zip`, изолированный runtime `coop_game\`,
+собственный `ClearSkyCoopGame.exe`; сеть — loopback. Это локальная проверка
+двух процессов, не замена playtest’а на двух машинах.
+
+| Проверка | Результат | Лог / артефакт |
+|---|---|---|
+| Сборка движка Release x64 | exit 0; `OWN_EXE_HAS_MARKER True`; размер own exe 1 403 392 байт; patch `0018` applying/reverse-check чистый | `local\screenshots\package_release_lobbyfix.log` |
+| Состав ZIP | 71 запись, 0 `.pdb`, `DEBUG_ENTRIES []`, все обязательные файлы на месте | `local\screenshots\package_release_lobbyfix_verify.log` |
+| Исправление шрифта лобби в ZIP | `LOBBY_FONT_FIX_IN_ZIP True`, debug-маркеров нет | тот же лог верификации |
+| Свежая распаковка и deploy | два каталога, `ISOLATED_READY:...` для хоста и клиента | `C:\Users\user\AppData\Local\Temp\opencode\package_lobbyfix_smoke` |
+| Точные аргументы лаунчера | host `-cs -nointro -force_flushlog -exec "coop_listen 27016 Player; start server(all/single/alife/new)"`; join `-cs -nointro -force_flushlog -exec "coop_connect 192.168.1.10:27016 Tester; start server(all/single/alife/new)"` | `local\screenshots\lobby_final_lobbyfix.log` |
+| Launcher self test / lobby discovery | `LAUNCHER SELF TESTS PASSED`, `LOBBY DISCOVERY TEST PASSED`, exit 0 | `local\screenshots\selftest_final_lobbyfix.log`, `lobby_final_lobbyfix.log` |
+| UI 100 / 150 / 200% | все четыре страницы отрисованы, `OVERLAP` и `PrintWindow failed` отсутствуют | `local\screenshots\render_final_lobbyfix_100.log` и `_150`, `_200`; PNG `launcher_page_*.png` |
+| Контраст | `Ink/BgRoot=16,09`, `Ink/BgPanel=13,87`, `InkDim/BgPanel=9,29`, `InkFaint/BgPanel=5,87`, `AccentSignal/BgPanel=7,03`, `AccentHazard/BgPanel=6,78`, `AccentAlert/BgPanel=4,69`, `OnAccent/AccentSignal=8,29`, `OnAccent/AccentHazard=8,00` | все пары ≥ 4,5:1 |
+| UIA E2E | `1 passed`, exit 0; предупреждение `Windows fatal exception: 0x8001010d` из UIA на результат не влияет | `local\screenshots\e2e_final_lobbyfix.log` |
+| Handshake на свежем ZIP | `host listening`, `host sees peer`, `client joined` — 3/3 | `local\screenshots\ingame_package_lobbyfix.log` |
+| Уровень на свежем ZIP | handshake + `host doll`, `client doll` — 5/5 | `local\screenshots\coop_level_package_lobbyfix.log` |
+| Полный локальный цикл `-SkipIntro` | 7/7: `peer_connected`, `lobby_opened_both`, `lobby_entered_gameplay`, `remote_dolls_spawned`, `cutscene_and_story_hooks_ok`, `joint_actions_synced`, `no_fatal_errors` | `local\screenshots\campaign_package_lobbyfix.log` |
+| Кнопка **Start game** в GUI | own exe в `coop_game`; команда `-cs -nointro -force_flushlog -exec "coop_listen 27016 GuiSmoke; start server(all/single/alife/new)"`; в логе `-coop_game`, хост на 27016 и открытое лобби; процесс отвечает | `local\screenshots\gui_start_final_lobbyfix.log` |
+| Архив после правки инструкций | 71 запись, 0 `.pdb`, `DEBUG_ENTRIES []`, own exe marker и lobby fix на месте; хэши `ClearSkyCoopGame.exe`, `xrEngine.exe`, `xrGame.dll`, `xrNetServer.dll` совпадают с собранными бинарниками; RU/EN-инструкции различают локальный цикл и два ПК | `local\screenshots\package_release_instructions_final.log`, `package_verify_instructions_final.log` |
+| E2E после последней сборки лаунчера | `1 passed`, exit 0 | `local\screenshots\e2e_instructions_final.log` |
+| Свежая распаковка после правки инструкций | deploy на обе копии; handshake 3/3; полный локальный цикл 7/7 | `local\screenshots\ingame_final_instructions.log`, `campaign_final_instructions.log` |
+
+Причина вылета лобби: `CUIEditBox` чата создавался без шрифта и падал при
+`ShowDialog(true)`. Исправление `self.edit_chat:SetFont(GetFontLetterica16Russian())`
+после `Init(...)` внесено в `gamedata\scripts\coop_lobby.script` и в копию
+внутри `coop_game\gamedata`. Проверка `5_cutscene_and_story_hooks_ok` в режиме
+`-SkipIntro` теперь смотрит живые хуки и настоящий story-flag RPC, а не
+пропущенную вступительную задачу/катсцену; без `-SkipIntro` старая проверка
+сохранена.
+
+RTT и пропускную способность на двух физических машинах не измеряли: все
+сетевые тесты выше идут через loopback. Co-op геймплей считается
+предварительно проверенным только локально; обязательный ручной playtest
+на двух машинах ещё не проведён.
+
+## 6. Финальный пакет собственного входа (2026-11-30, 08:58–09:05 MSK)
+
+Стенд тот же: Windows x64, loopback, две независимые распаковки финального
+`release\ClearSkyCoop_Player_Setup.zip`. В пакет входят нативный
+`ClearSkyCoopGame.exe` со внутренним маркером `-coop_game`, собственные DLL
+движка и Lua-слой; лаунчер предпочитает own exe, а `xrEngine.exe` оставлен
+только как явно помеченный fallback.
+
+| Проверка | Результат | Лог / артефакт |
+|---|---|---|
+| Итоговый ZIP после минимального UI | 24 247 670 байт, 71 запись, 0 `.pdb`, `DEBUG_ENTRIES []`, все обязательные файлы, `OWN_EXE_HAS_MARKER True`, `OWN_EXE_SIZE 1403392`, packaged launcher 516608 байт SHA256 `7D5AF6B1D02753D...` | `local\screenshots\package_verify_minimal_ui.log` |
+| Происхождение бинарников | SHA256 (первые 16 hex) `ClearSkyCoopGame.exe 70418bfbd8d7eeab`, `xrEngine.exe 2252624419a7061f`, `xrGame.dll f14f10308f0947c3`, `xrNetServer.dll 2e10…`; совпадают со сборкой `engine\src\bin\x64\Release` и `coop_game\bin\x64`, отличаются от установленной игры | проверка хэшей в сессии |
+| Собственное меню из ZIP | `DIFFICULTY` записал `gd_stalker`; `NEW CO-OP CAMPAIGN` создал хост на 27016 и открыл `UICoopLobby`; на свежей распаковке `LOAD SAVED GAME` и `SETTINGS` открыли штатные диалоги (`ui_load_dialog`, `ui_mm_opt_*`); нет `LUA error` / `FATAL ERROR`, порт берётся из command line или `coop_host_port` | `local\screenshots\own_menu_fresh_zip.log`, `own_menu_ui_probe.log`, `package_menu_load_final.log`, `package_menu_settings_final.log`, `package_menu_load_after_enter.png`, `package_menu_settings_after_enter.png` |
+| Полный intro-цикл | 7/7 без `-SkipIntro`: `peer_connected`, `lobby_opened_both`, `lobby_entered_gameplay`, `remote_dolls_spawned`, `cutscene_and_story_hooks_ok`, `joint_actions_synced`, `no_fatal_errors` | `local\screenshots\campaign_own_menu_fullintro.log`, `campaign_final_fallback_fullintro.log` |
+| Полный цикл `-SkipIntro` на финальном ZIP | 7/7 | `local\screenshots\campaign_final_fallback.log` |
+| Handshake на финальном ZIP | `host listening`, `client joined`, `host sees peer` — 3/3 | `local\screenshots\ingame_final_fallback.log` |
+| Точные аргументы | host `-cs -nointro -force_flushlog -exec "coop_listen 27016 Player; start server(all/single/alife/new)"`; join `-cs -nointro -force_flushlog -exec "coop_connect 192.168.1.10:27016 Tester; start server(all/single/alife/new)"` | `argcheck_fallback_warning` |
+| Лаунчер | self test и lobby discovery exit 0; UIA E2E `1 passed`; рендер четырёх страниц на 100/150/200% без перекрытий | `selftest_fallback_warning.log`, `lobby_fallback_warning.log`, `e2e_fallback_warning.log`, `render_fallback_warning_*.log` |
+| Manifest и firewall | `coop_host_port` пишется вместе с `coop_lobby_mode`; UDP-правила открывают 27015, выбранный host-порт и direct-порт | `launcher\src\Core\SessionLauncher.cs`, `launcher\src\UI\MainForm.cs` |
+| Явный fallback в UI | диагностика показывает `GAME EXE : xrEngine.exe (FALLBACK - own exe missing)`; Settings показывает `Fallback exe` и текст `own game exe missing`, Host после старта показывает `WARNING: fallback xrEngine.exe - own game exe missing; use Deploy runtime` | `local\screenshots\fallback_ui_probe.log`, `fallback_settings_probe.log`, `fallback_host_probe.log`, `fallback_host_warning.png` |
+| Предупреждение E2E | `Windows fatal exception: 0x8001010d` в UIA не влияет на результат: `1 passed`, exit 0 | `local\screenshots\e2e_fallback_warning.log` |
+
+Полный intro-прогон подтверждён только на двух процессах одной машины.
+Ручной playtest на двух физических машинах и замеры RTT/полосы в реальной
+сети ещё не проводились; они остаются обязательными. На этом основании полный
+co-op геймплей не объявляется подтверждённым. Все изменения остаются
+незакоммиченными.
+
+Итоговый аудит в 09:54 MSK: `git -C engine\src apply --reverse --check
+..\patches\0018-coop-game-exe.patch` exit 0, `git diff --check` exit 0
+(только предупреждения LF/CRLF), `verify_release_zip.py` exit 0, активных
+процессов лаунчера/игры 0, незакоммиченных файлов 83. Лог:
+`local\screenshots\final_audit_0948.log`.

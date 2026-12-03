@@ -30,6 +30,8 @@ add_library(coopnet STATIC
     src/world_info.cpp
     src/spawn.cpp
     src/spawn_registry.cpp
+    src/coop_event.cpp
+    src/nat_punch.cpp
 )
 target_include_directories(coopnet PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 if(WIN32)
@@ -68,6 +70,8 @@ add_executable(coopnet_tests
     tests/test_world_info.cpp
     tests/test_spawn.cpp
     tests/test_spawn_registry.cpp
+    tests/test_coop_event.cpp
+    tests/test_nat_punch.cpp
 )
 target_link_libraries(coopnet_tests PRIVATE coopnet Threads::Threads)
 target_include_directories(coopnet_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

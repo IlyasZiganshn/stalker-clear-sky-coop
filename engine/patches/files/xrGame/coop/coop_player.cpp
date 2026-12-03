@@ -15,6 +15,8 @@
 #include "map_manager.h"
 #include "phmovementcontrol.h"
 #include "xrEngine/device.h"
+#include "xrEngine/xr_input.h"
+#include "xrEngine/xr_level_controller.h"
 #include "xrServer.h"
 #include "xrServerEntities/xrMessages.h"
 #include "xrServer_Objects_ALife_All.h"
@@ -37,6 +39,8 @@ namespace
 static bool g_bApplyingRemoteSync = false;
 static bool g_clientSyncRequested = false;
 static bool g_remoteInCutscene = false;
+static bool g_inLobby = false;
+static bool g_luaInCutscene = false;
 constexpr u32 kMaxRemoteEntities = 8;
 constexpr u16 kFirstRemoteGameId = 0xF000;
 constexpr u16 kLastRemoteGameId = 0xFFF0;
@@ -50,12 +54,20 @@ struct RemoteEntity
     u32 netId = 0;
     u16 gameId = 0xFFFF;
     u16 buttons = 0;
+    float health = 1.0f;
+    bool downed = false;
+    bool positionSynced = false;
+    char appliedSkin[128] = {};
+    char gestureLabel[48] = {};
+    u32 gestureUntilMs = 0;
 };
 
 RemoteEntity g_remotes[kMaxRemoteEntities];
 bool g_localSpawnPublished = false;
 u16 g_nextRemoteId = kFirstRemoteGameId;
 u32 g_dollPublishMs = 0;
+char g_localSkinVisual[128] = "";
+bool g_localDowned = false;
 // Level-scoped guards: dolls die with the level, and a session must not leave
 // its dolls behind when it stops.
 char g_levelName[128] = "";
@@ -666,6 +678,77 @@ void PublishDollStates(const PlayerInput* inputs, u32 inputCount)
     }
 }
 
+Fvector ComputeSafePartnerPos(CActor* hostActor)
+{
+    Fvector basePos = hostActor->Position();
+    Fvector rightDir;
+    rightDir.crossproduct(hostActor->Direction(), Fvector().set(0.f, 1.f, 0.f));
+    if (rightDir.magnitude() < 0.1f)
+    {
+        rightDir.set(1.5f, 0.f, 0.f);
+    }
+    else
+    {
+        rightDir.normalize();
+        rightDir.mul(1.5f);
+    }
+
+    Fvector backDir = hostActor->Direction();
+    backDir.invert();
+    if (backDir.magnitude() < 0.1f)
+        backDir.set(0.f, 0.f, -1.5f);
+    else
+    {
+        backDir.normalize();
+        backDir.mul(1.5f);
+    }
+
+    Fvector targetPos = basePos;
+    targetPos.add(rightDir);
+
+    collide::rq_result rq;
+    Fvector rayStart = basePos;
+    rayStart.y += 0.8f;
+    Fvector rayDir = rightDir;
+    rayDir.normalize();
+    if (Level().ObjectSpace.RayPick(rayStart, rayDir, 1.6f, collide::rqtStatic, rq, hostActor))
+    {
+        Fvector leftDir = rightDir;
+        leftDir.invert();
+        rayDir = leftDir;
+        rayDir.normalize();
+        if (Level().ObjectSpace.RayPick(rayStart, rayDir, 1.6f, collide::rqtStatic, rq, hostActor))
+        {
+            targetPos = basePos;
+            targetPos.add(backDir);
+        }
+        else
+        {
+            targetPos = basePos;
+            targetPos.add(leftDir);
+        }
+    }
+    return targetPos;
+}
+
+void SyncDollAndPartnerToPos(CActor* doll, const Fvector& targetPos, float yaw)
+{
+    if (doll != nullptr)
+    {
+        doll->Position().set(targetPos);
+        doll->XFORM().c.set(targetPos);
+        doll->spatial_move();
+        if (doll->character_physics_support() && doll->character_physics_support()->movement())
+        {
+            doll->character_physics_support()->movement()->SetPosition(targetPos);
+            doll->character_physics_support()->movement()->SetVelocity(0.f, 0.f, 0.f);
+        }
+    }
+    string256 tmsg;
+    xr_sprintf(tmsg, "COOP_TELEPORT|%.2f|%.2f|%.2f|%.2f", targetPos.x, targetPos.y, targetPos.z, yaw);
+    BridgeSay(tmsg);
+}
+
 void PollRemoteEntities()
 {
     coop::PollCoopRpc();
@@ -731,71 +814,16 @@ void PollRemoteEntities()
             if (BridgeIsServer() && g_actor != nullptr && (Device.dwTimeGlobal - s_lastCutsceneTeleportTime > 2000))
             {
                 s_lastCutsceneTeleportTime = Device.dwTimeGlobal;
-                for (const auto& remote : g_remotes)
+                for (auto& remote : g_remotes)
                 {
                     if (remote.gameId != 0xFFFF)
                     {
                         CActor* doll = smart_cast<CActor*>(Level().Objects.net_Find(remote.gameId));
                         if (doll != nullptr)
                         {
-                            // Compute safe partner landing point beside actor
-                            Fvector basePos = g_actor->Position();
-                            Fvector rightDir;
-                            rightDir.crossproduct(g_actor->Direction(), Fvector().set(0.f, 1.f, 0.f));
-                            if (rightDir.magnitude() < 0.1f)
-                                rightDir.set(1.5f, 0.f, 0.f);
-                            else
-                            {
-                                rightDir.normalize();
-                                rightDir.mul(1.5f);
-                            }
-
-                            Fvector backDir = g_actor->Direction();
-                            backDir.invert();
-                            backDir.normalize();
-                            backDir.mul(1.5f);
-
-                            Fvector targetPos = basePos;
-                            targetPos.add(rightDir);
-
-                            // Test raycast to prevent wall clipping
-                            collide::rq_result rq;
-                            Fvector rayStart = basePos;
-                            rayStart.y += 0.8f;
-                            Fvector rayDir = rightDir;
-                            rayDir.normalize();
-                            if (Level().ObjectSpace.RayPick(rayStart, rayDir, 1.6f, collide::rqtStatic, rq, g_actor))
-                            {
-                                Fvector leftDir = rightDir;
-                                leftDir.invert();
-                                rayDir = leftDir;
-                                rayDir.normalize();
-                                if (Level().ObjectSpace.RayPick(rayStart, rayDir, 1.6f, collide::rqtStatic, rq, g_actor))
-                                {
-                                    targetPos = basePos;
-                                    targetPos.add(backDir);
-                                }
-                                else
-                                {
-                                    targetPos = basePos;
-                                    targetPos.add(leftDir);
-                                }
-                            }
-
-                            doll->Position().set(targetPos);
-                            doll->XFORM().c.set(targetPos);
-                            doll->spatial_move();
-                            if (doll->character_physics_support() && doll->character_physics_support()->movement())
-                            {
-                                doll->character_physics_support()->movement()->SetPosition(targetPos);
-                                doll->character_physics_support()->movement()->SetVelocity(0.f, 0.f, 0.f);
-                            }
-
-                            string256 tmsg;
-                            xr_sprintf(tmsg, "COOP_TELEPORT|%.2f|%.2f|%.2f|%.2f",
-                                targetPos.x, targetPos.y, targetPos.z, g_actor->Orientation().yaw);
-                            BridgeSay(tmsg);
-
+                            const Fvector targetPos = ComputeSafePartnerPos(g_actor);
+                            SyncDollAndPartnerToPos(doll, targetPos, g_actor->Orientation().yaw);
+                            remote.positionSynced = true;
                             Msg("* coop: cutscene ended, positioned partner doll safely beside actor at (%.2f, %.2f, %.2f)",
                                 targetPos.x, targetPos.y, targetPos.z);
                         }
@@ -804,6 +832,27 @@ void PollRemoteEntities()
             }
         }
         s_wasInCutscene = inCutscene;
+
+        // Deferred save-load / late-join proximity sync once level precache finishes
+        if (BridgeIsServer() && !g_inLobby && !inCutscene)
+        {
+            for (auto& remote : g_remotes)
+            {
+                if (remote.gameId == 0xFFFF || remote.positionSynced)
+                    continue;
+                CActor* doll = smart_cast<CActor*>(Level().Objects.net_Find(remote.gameId));
+                if (doll == nullptr)
+                    continue;
+                if (doll->Position().distance_to(g_actor->Position()) > 3.0f)
+                {
+                    const Fvector safePos = ComputeSafePartnerPos(g_actor);
+                    SyncDollAndPartnerToPos(doll, safePos, g_actor->Orientation().yaw);
+                    Msg("* coop: synced remote player %u to host position (%.2f, %.2f, %.2f)",
+                        remote.netId, safePos.x, safePos.y, safePos.z);
+                }
+                remote.positionSynced = true;
+            }
+        }
     }
     else
     {
@@ -818,8 +867,8 @@ void PollRemoteEntities()
     for (u32 i = 0; i < goneCount; ++i)
         DespawnRemote(gone[i]);
 
-    SpawnInfo spawns[4];
-    const u32 spawnCount = BridgeTakeSpawns(spawns, 4);
+    SpawnInfo spawns[kMaxRemoteEntities];
+    const u32 spawnCount = BridgeTakeSpawns(spawns, kMaxRemoteEntities);
     for (u32 i = 0; i < spawnCount; ++i)
         SpawnRemote(spawns[i]);
 
@@ -830,6 +879,49 @@ void PollRemoteEntities()
 
     ApplyRemoteTransforms(inputs, inputCount);
     PublishDollStates(inputs, inputCount);
+
+    // Apply per-peer HP, downed flag and replicated 3D doll visual.
+    RemotePeerStatus statuses[kMaxRemoteEntities];
+    const u32 statusCount = BridgeGetPeerStatuses(statuses, kMaxRemoteEntities);
+    for (u32 i = 0; i < statusCount; ++i)
+    {
+        const RemotePeerStatus& st = statuses[i];
+        RemoteEntity* targetRemote = nullptr;
+        for (auto& remote : g_remotes)
+        {
+            if (remote.netId == st.netId)
+            {
+                targetRemote = &remote;
+                break;
+            }
+        }
+        if (targetRemote == nullptr || targetRemote->gameId == 0xFFFF)
+            continue;
+
+        targetRemote->health = st.health;
+        targetRemote->downed = st.downed;
+
+        CActor* doll = smart_cast<CActor*>(Level().Objects.net_Find(targetRemote->gameId));
+        if (doll == nullptr)
+            continue;
+
+        doll->SetfHealth(st.health);
+
+        if (st.skinVisual[0] != 0 && xr_strcmp(targetRemote->appliedSkin, st.skinVisual) != 0)
+        {
+            string256 ogfPath;
+            xr_sprintf(ogfPath, "%s.ogf", st.skinVisual);
+            if (FS.exist("$game_meshes$", ogfPath))
+            {
+                if (!doll->cNameVisual().c_str() || xr_strcmp(doll->cNameVisual().c_str(), st.skinVisual) != 0)
+                {
+                    doll->cNameVisual_set(st.skinVisual);
+                    Msg("* coop: applied skin '%s' to remote player %u", st.skinVisual, st.netId);
+                }
+            }
+            xr_strcpy(targetRemote->appliedSkin, st.skinVisual);
+        }
+    }
 }
 
 struct DrivePhase
@@ -1083,6 +1175,10 @@ void PublishLocalInput(CActor* actor, u32 driveMstate)
 
 bool IsLocalInCutscene()
 {
+    if (g_inLobby || g_localDowned)
+        return false;
+    if (g_luaInCutscene)
+        return true;
     if (g_bDisableAllInput)
         return true;
     if (g_actor != nullptr)
@@ -1349,7 +1445,9 @@ void PollCoopRpc()
                     }
                 }
 
-                if (!Level().GameTaskManager().HasGameTask(taskId, false))
+                if (!Level().GameTaskManager().HasGameTask(taskId, false) &&
+                    !CGameTaskManager::m_gameTaskXml.IsErrored() &&
+                    CGameTaskManager::m_gameTaskXml.NavigateToNodeWithAttribute("game_task", "id", taskId) != nullptr)
                 {
                     g_bApplyingRemoteSync = true;
                     Level().GameTaskManager().GiveGameTaskToActor(taskId, 0, false);
@@ -1453,18 +1551,8 @@ void PublishLocalPlayer(CActor* actor)
         static_cast<u16>(actor->MovingState() & 0x7FFF));
     PublishLocalInput(actor, driveMstate);
 
-    // Synchronize local health with remote peer
-    static float s_lastPublishedHealth = -1.f;
-    static u32 s_lastHealthTime = 0;
-    const float currentHealth = actor->GetfHealth();
-    if (std::abs(currentHealth - s_lastPublishedHealth) > 0.01f || (Device.dwTimeGlobal - s_lastHealthTime > 400))
-    {
-        s_lastPublishedHealth = currentHealth;
-        s_lastHealthTime = Device.dwTimeGlobal;
-        string64 hpMsg;
-        xr_sprintf(hpMsg, "COOP_HP|%.2f", currentHealth);
-        BridgeSay(hpMsg);
-    }
+    // Publish local health, downed status & chosen skin cleanly via PlayerStatus (0x17).
+    BridgeSetLocalStatus(actor->GetfHealth(), g_localDowned, g_localSkinVisual);
 
     // Detect fast travel / guide NPC jumps (> 25m) and pull partner along (Host authority only)
     static Fvector s_lastActorPos{ 0.f, 0.f, 0.f };
@@ -1478,11 +1566,8 @@ void PublishLocalPlayer(CActor* actor)
         {
             s_lastFastTravelTime = Device.dwTimeGlobal;
             Msg("* coop: host fast-travel or large displacement detected (%.1f m), synchronizing partner...", jumpDist);
-            Fvector safePos = actor->Position();
-            safePos.x += 1.5f;
-            string256 tmsg;
-            xr_sprintf(tmsg, "COOP_TELEPORT|%.2f|%.2f|%.2f|%.2f", safePos.x, safePos.y, safePos.z, actor->Orientation().yaw);
-            BridgeSay(tmsg);
+            const Fvector safePos = ComputeSafePartnerPos(actor);
+            SyncDollAndPartnerToPos(nullptr, safePos, actor->Orientation().yaw);
         }
     }
     s_lastActorPos = actor->Position();
@@ -1529,12 +1614,29 @@ void OnLevelStop()
     g_levelName[0] = 0;
     g_clientSyncRequested = false;
     g_remoteInCutscene = false;
+    g_inLobby = false;
+    g_luaInCutscene = false;
+    g_localDowned = false;
+    BridgeOnLevelStop();
+    BridgeSetLocalStatus(1.0f, false, g_localSkinVisual);
     ResetRemoteEntities();
 }
 
 bool IsRemoteDollId(u16 gameId)
 {
     return gameId >= kFirstRemoteGameId && gameId <= kLastRemoteGameId;
+}
+
+bool IsRemoteDollDowned(u16 gameId)
+{
+    if (!IsRemoteDollId(gameId))
+        return false;
+    for (const auto& remote : g_remotes)
+    {
+        if (remote.gameId == gameId)
+            return remote.downed;
+    }
+    return false;
 }
 
 u32 FindRemoteNetId(u16 gameId)
@@ -1623,6 +1725,311 @@ void OnRender()
 
         dpos.y += 0.22f;
         doll->RenderText(hpStr, dpos, &dup, hpColor);
+
+        if (remote.gestureLabel[0] != 0 && Device.dwTimeGlobal < remote.gestureUntilMs)
+        {
+            dpos.y += 0.22f;
+            doll->RenderText(remote.gestureLabel, dpos, &dup, color_rgba(120, 225, 255, 245));
+        }
     }
+}
+
+static void LuaSetPeerGesture(u32 netId, pcstr label, u32 durationMs)
+{
+    for (auto& remote : g_remotes)
+    {
+        if (remote.netId == netId)
+        {
+            xr_strcpy(remote.gestureLabel, label ? label : "");
+            remote.gestureUntilMs = Device.dwTimeGlobal + (durationMs > 0 ? durationMs : 4000);
+            return;
+        }
+    }
+}
+
+void SetLocalSkinVisual(pcstr visualPath)
+{
+    if (visualPath == nullptr)
+        visualPath = "";
+    xr_strcpy(g_localSkinVisual, visualPath);
+    const float hp = (g_actor != nullptr) ? g_actor->GetfHealth() : 1.0f;
+    BridgeSetLocalStatus(hp, g_localDowned, g_localSkinVisual);
+}
+
+pcstr GetLocalSkinVisual()
+{
+    return g_localSkinVisual;
+}
+
+void SetLocalDowned(bool downed)
+{
+    g_localDowned = downed;
+    const float hp = (g_actor != nullptr) ? g_actor->GetfHealth() : 1.0f;
+    BridgeSetLocalStatus(hp, g_localDowned, g_localSkinVisual);
+}
+
+bool GetLocalDowned()
+{
+    return g_localDowned;
+}
+
+static bool HasAliveRemotePeer()
+{
+    RemotePeerStatus statuses[kMaxRemoteEntities];
+    const u32 count = BridgeGetPeerStatuses(statuses, kMaxRemoteEntities);
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (!statuses[i].downed && statuses[i].health > 0.01f)
+            return true;
+    }
+    return false;
+}
+
+bool AdjustIncomingHit(CActor* actor, float& power)
+{
+    if (actor == nullptr || actor != g_actor || !BridgeActive() || BridgePeerCount() == 0)
+        return false;
+
+    if (g_localDowned)
+    {
+        // While downed and awaiting revival, do not take lethal hit damage until bleedout completes.
+        power = 0.0f;
+        actor->SetfHealth(0.08f);
+        return true;
+    }
+
+    if (power > 0.f && (actor->GetfHealth() - power) <= 0.08f && HasAliveRemotePeer())
+    {
+        power = 0.0f;
+        actor->SetfHealth(0.08f);
+        SetLocalDowned(true);
+        Msg("* coop: actor entered downed state (awaiting revival)");
+        return true;
+    }
+    return false;
+}
+
+bool ShouldPreventDeath(CActor* actor, IGameObject* who)
+{
+    if (actor == nullptr || actor != g_actor || !BridgeActive() || BridgePeerCount() == 0)
+        return false;
+    // Allow explicit self-kill (bleedout timeout or party wipe) to kill the actor cleanly.
+    if (who == actor)
+        return false;
+    if (!g_localDowned && HasAliveRemotePeer())
+    {
+        actor->SetfHealth(0.08f);
+        SetLocalDowned(true);
+        Msg("* coop: prevented instant death, entered downed state");
+        return true;
+    }
+    return false;
+}
+
+static bool LuaIsUseHeld()
+{
+    if (pInput == nullptr)
+        return false;
+    bool held = false;
+    ForAllActionKeys(kUSE, [&held](size_t, int dik) -> bool
+    {
+        if (pInput->iGetAsyncKeyState(dik))
+        {
+            held = true;
+            return true;
+        }
+        return false;
+    });
+    return held;
+}
+
+static bool LuaIsKeyHeld(int dik)
+{
+    if (pInput == nullptr || dik <= 0)
+        return false;
+    return pInput->iGetAsyncKeyState(dik) != FALSE;
+}
+
+static int LuaKeynameToDik(pcstr name)
+{
+    if (name == nullptr || name[0] == 0)
+        return 0;
+    return KeynameToDik(name, true);
+}
+
+namespace
+{
+luabind::object LuaPollEvent()
+{
+    if (GEnv.ScriptEngine == nullptr)
+        return luabind::object();
+    CoopScriptEvent ev;
+    if (!BridgeTakeEvent(&ev))
+        return luabind::object();
+
+    lua_State* L = GEnv.ScriptEngine->lua();
+    luabind::object tbl = luabind::newtable(L);
+    tbl["opcode"] = static_cast<u32>(ev.opcode);
+    tbl["sender"] = ev.senderNetId;
+    tbl["data"] = static_cast<pcstr>(ev.payload);
+    return tbl;
+}
+
+luabind::object LuaGetPeers()
+{
+    lua_State* L = (GEnv.ScriptEngine != nullptr) ? GEnv.ScriptEngine->lua() : nullptr;
+    if (L == nullptr)
+        return luabind::object();
+
+    luabind::object list = luabind::newtable(L);
+    int idx = 1;
+
+    // Entry 1: Local player (when connected or single)
+    {
+        luabind::object entry = luabind::newtable(L);
+        entry["net_id"] = BridgeLocalNetId();
+        entry["slot"] = static_cast<u32>(BridgeLocalSlot());
+        entry["name"] = BridgeLocalPlayerName();
+        entry["health"] = (g_actor != nullptr) ? g_actor->GetfHealth() : 1.0f;
+        entry["downed"] = g_localDowned;
+        entry["skin"] = g_localSkinVisual;
+        entry["is_local"] = true;
+        entry["x"] = (g_actor != nullptr) ? g_actor->Position().x : 0.f;
+        entry["y"] = (g_actor != nullptr) ? g_actor->Position().y : 0.f;
+        entry["z"] = (g_actor != nullptr) ? g_actor->Position().z : 0.f;
+        entry["game_id"] = (g_actor != nullptr) ? static_cast<u32>(g_actor->ID()) : 0xFFFFu;
+        list[idx++] = entry;
+    }
+
+    RemotePlayer remoteTransforms[kMaxRemoteEntities];
+    const u32 transformCount = BridgeRemotePlayers(remoteTransforms, kMaxRemoteEntities);
+
+    RemotePeerStatus statuses[kMaxRemoteEntities];
+    const u32 statusCount = BridgeGetPeerStatuses(statuses, kMaxRemoteEntities);
+    for (u32 i = 0; i < statusCount; ++i)
+    {
+        const RemotePeerStatus& st = statuses[i];
+        const u16 gameId = FindRemoteGameId(st.netId);
+        float px = 0.f, py = 0.f, pz = 0.f;
+        if (gameId != 0xFFFF && g_pGameLevel != nullptr)
+        {
+            if (IGameObject* obj = Level().Objects.net_Find(gameId))
+            {
+                Fvector pos = obj->Position();
+                if (pos.magnitude() <= 1.0f)
+                {
+                    CActor* remoteActor = smart_cast<CActor*>(obj);
+                    if (remoteActor != nullptr && remoteActor->character_physics_support() &&
+                        remoteActor->character_physics_support()->movement())
+                    {
+                        remoteActor->character_physics_support()->movement()->GetPosition(pos);
+                    }
+                }
+                px = pos.x;
+                py = pos.y;
+                pz = pos.z;
+            }
+        }
+        if ((px * px + py * py + pz * pz) <= 1.0f)
+        {
+            for (u32 j = 0; j < transformCount; ++j)
+            {
+                if (remoteTransforms[j].netId == st.netId)
+                {
+                    px = remoteTransforms[j].x;
+                    py = remoteTransforms[j].y;
+                    pz = remoteTransforms[j].z;
+                    break;
+                }
+            }
+        }
+        luabind::object entry = luabind::newtable(L);
+        entry["net_id"] = st.netId;
+        entry["slot"] = static_cast<u32>(st.slot);
+        entry["name"] = st.name;
+        entry["health"] = st.health;
+        entry["downed"] = st.downed;
+        entry["skin"] = st.skinVisual;
+        entry["is_local"] = false;
+        entry["x"] = px;
+        entry["y"] = py;
+        entry["z"] = pz;
+        entry["game_id"] = static_cast<u32>(gameId);
+        list[idx++] = entry;
+    }
+    return list;
+}
+
+luabind::object LuaRaycastWorld(float maxDist)
+{
+    lua_State* L = (GEnv.ScriptEngine != nullptr) ? GEnv.ScriptEngine->lua() : nullptr;
+    if (L == nullptr)
+        return luabind::object();
+
+    luabind::object res = luabind::newtable(L);
+    res["hit"] = false;
+    res["x"] = 0.f;
+    res["y"] = 0.f;
+    res["z"] = 0.f;
+    res["dist"] = 0.f;
+    res["obj_id"] = 0xFFFFu;
+
+    if (g_pGameLevel == nullptr || g_actor == nullptr || maxDist <= 0.f)
+        return res;
+
+    Fvector start = Device.vCameraPosition;
+    Fvector dir = Device.vCameraDirection;
+    if (dir.magnitude() < EPS)
+        return res;
+    dir.normalize();
+
+    collide::rq_result rq;
+    if (Level().ObjectSpace.RayPick(start, dir, maxDist, collide::rqtBoth, rq, g_actor))
+    {
+        Fvector hitPos;
+        hitPos.mad(start, dir, rq.range);
+        res["hit"] = true;
+        res["x"] = hitPos.x;
+        res["y"] = hitPos.y;
+        res["z"] = hitPos.z;
+        res["dist"] = rq.range;
+        res["obj_id"] = rq.O ? static_cast<u32>(rq.O->ID()) : 0xFFFFu;
+    }
+    return res;
+}
+} // namespace
+
+void RegisterScriptBindings(lua_State* luaState)
+{
+    using namespace luabind;
+
+    module(luaState, "coop")
+    [
+        def("is_active", &BridgeActive),
+        def("is_host", &BridgeIsServer),
+        def("local_net_id", &BridgeLocalNetId),
+        def("local_name", &BridgeLocalPlayerName),
+        def("local_slot", +[]() -> u32 { return static_cast<u32>(BridgeLocalSlot()); }),
+        def("peer_count", &BridgePeerCount),
+        def("send_event", +[](u32 opcode, pcstr payload) -> bool
+        {
+            const u32 len = (payload != nullptr) ? static_cast<u32>(xr_strlen(payload)) : 0;
+            return BridgeSendEvent(static_cast<u8>(opcode & 0xFF), payload, len);
+        }),
+        def("poll_event", &LuaPollEvent),
+        def("get_peers", &LuaGetPeers),
+        def("set_local_skin", &SetLocalSkinVisual),
+        def("get_local_skin", &GetLocalSkinVisual),
+        def("set_local_downed", &SetLocalDowned),
+        def("is_local_downed", &GetLocalDowned),
+        def("is_use_held", &LuaIsUseHeld),
+        def("is_key_held", &LuaIsKeyHeld),
+        def("keyname_to_dik", &LuaKeynameToDik),
+        def("is_cutscene", &IsInCutscene),
+        def("set_in_lobby", +[](bool active) { g_inLobby = active; }),
+        def("set_in_cutscene", +[](bool active) { g_luaInCutscene = active; }),
+        def("set_peer_gesture", &LuaSetPeerGesture),
+        def("raycast_world", &LuaRaycastWorld)
+    ];
 }
 } // namespace coop

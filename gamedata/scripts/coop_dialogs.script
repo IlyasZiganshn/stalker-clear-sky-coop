@@ -2,9 +2,33 @@
 -- Prevents dialog race conditions and desync when multiple players talk to the same NPC.
 
 local locked_npcs = {}
+local last_cmd_ms = 0
 
 function init()
     printf("[coop_dialogs] Initializing dialog locks...")
+end
+
+function update(delta)
+    local now = time_global and time_global() or 0
+    if now - last_cmd_ms < 150 then return end
+    last_cmd_ms = now
+
+    local fs = getFS and getFS()
+    if not fs then return end
+    local path = fs:update_path("$app_data_root$", "coop_dialog_cmd.txt")
+    local f = io.open(path, "r")
+    if not f then return end
+    local content = f:read("*all") or ""
+    f:close()
+    os.remove(path)
+
+    for line in string.gmatch(content, "[^\r\n]+") do
+        local cmd = line:match("^%s*(.-)%s*$")
+        if cmd == "stop_talk" and db and db.actor and db.actor:is_talking() then
+            pcall(function() db.actor:stop_talk() end)
+            printf("[coop_dialogs] Executed stop_talk via coop_dialog_cmd.txt")
+        end
+    end
 end
 
 function lock_npc_dialog(npc_id, player_id)

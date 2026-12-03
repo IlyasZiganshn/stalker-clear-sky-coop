@@ -1,0 +1,107 @@
+diff --git a/src/xrEngine/device.cpp b/src/xrEngine/device.cpp
+index 01a427c..66a87f0 100644
+--- a/src/xrEngine/device.cpp
++++ b/src/xrEngine/device.cpp
+@@ -11,6 +11,10 @@
+ #include "IGame_Level.h"
+ #include "IGame_Persistent.h"
+ 
++#include "xrNetServer/coop/coop_bridge.h"
++
++namespace coop { void PollCoopCmdFile(); }
++
+ #include "xrScriptEngine/script_space.hpp"
+ 
+ #include <SDL.h>
+@@ -251,6 +255,21 @@ void CRenderDevice::DoRender()
+     }
+     else
+     {
++        if (coop::BridgeActive() && dwPrecacheFrame > 0)
++        {
++            --dwPrecacheFrame;
++            if (dwPrecacheFrame == 0)
++            {
++                if (precache_light)
++                {
++                    precache_light->set_active(false);
++                    precache_light.destroy();
++                }
++                GEnv.Sound->set_master_volume(1.f);
++                Msg("* MEMORY USAGE: %d K", Memory.mem_usage() / 1024);
++                Msg("* End of synchronization A[%d] R[%d]", b_is_Active, b_is_Ready);
++            }
++        }
+         UpdateViewports();
+     }
+     renderTotalReal.End();
+@@ -262,9 +281,16 @@ void CRenderDevice::ProcessFrame()
+ {
+     ZoneScoped;
+ 
++    // The bridge ticks here rather than in FrameMove: while a level loads,
++    // BeforeFrame runs one loading phase per call and FrameMove is skipped, so a
++    // multi-second phase would starve keepalives and time the session out.
++    coop::BridgeTick(static_cast<u32>(TimerMM.GetElapsed_ms()));
++
+     if (!BeforeFrame())
+         return;
+ 
++    coop::PollCoopCmdFile();
++
+     const u64 frameStartTime = TimerGlobal.GetElapsed_ms();
+ 
+     FrameMove();
+diff --git a/src/xrGame/GamePersistent.cpp b/src/xrGame/GamePersistent.cpp
+index 0c65681..341380e 100644
+--- a/src/xrGame/GamePersistent.cpp
++++ b/src/xrGame/GamePersistent.cpp
+@@ -32,6 +32,7 @@
+ #include "xrEngine/xr_input.h"
+ #include "ui/UILoadingScreen.h"
+ #include "AnselManager.h"
++#include "xrNetServer/coop/coop_bridge.h"
+ #include "xrCore/Threading/TaskManager.hpp"
+ 
+ #include "xrPhysics/IPHWorld.h"
+@@ -430,7 +431,8 @@ void CGamePersistent::game_loaded()
+     {
+         m_intro_event = nullptr;
+         if (g_pGameLevel && g_pGameLevel->bReady && g_keypress_on_start &&
+-            load_screen_renderer.NeedsUserInput() && m_game_params.m_e_game_type == eGameIDSingle)
++            load_screen_renderer.NeedsUserInput() && m_game_params.m_e_game_type == eGameIDSingle &&
++            !coop::BridgeActive())
+         {
+             VERIFY(NULL == m_intro);
+             m_intro = xr_new<CUISequencer>();
+@@ -720,10 +722,21 @@ void CGamePersistent::DumpStatistics(IGameFont& font, IPerformanceAlert* alert)
+ static BOOL bRestorePause = FALSE;
+ static BOOL bEntryFlag = TRUE;
+ 
++// A co-op session owns a world shared with other players: freezing the
++// simulation because this window lost focus would stop the dolls for everyone
++// else and make the host look hung. The pause bookkeeping is skipped entirely so
++// activate/deactivate stay balanced.
++static bool coopKeepsRunning()
++{
++    return coop::BridgeActive();
++}
++
+ void CGamePersistent::OnAppActivate()
+ {
+     if (psDeviceFlags.test(rsAlwaysActive))
+         return;
++    if (coopKeepsRunning())
++        return;
+ 
+     bool bIsMP = (g_pGameLevel && Level().game && GameID() != eGameIDSingle);
+     bIsMP &= !Device.Paused();
+@@ -740,6 +753,8 @@ void CGamePersistent::OnAppDeactivate()
+ {
+     if (!bEntryFlag || psDeviceFlags.test(rsAlwaysActive))
+         return;
++    if (coopKeepsRunning())
++        return;
+ 
+     bool bIsMP = (g_pGameLevel && Level().game && GameID() != eGameIDSingle);
+ 

@@ -3,9 +3,24 @@
 
 local in_cutscene = false
 local hooks_installed = false
+
+function is_in_cutscene()
+    return in_cutscene
+end
 local orig_disable_ui = nil
 local orig_disable_ui_only = nil
 local orig_enable_ui = nil
+
+local function clog(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    if not ok then msg = tostring(fmt) end
+    if log1 then
+        log1("* " .. msg)
+        if flush1 then flush1() end
+    elseif log then
+        log(msg)
+    end
+end
 
 function install_hooks()
     if hooks_installed then return end
@@ -34,13 +49,13 @@ function install_hooks()
                 end
             end
             hooks_installed = true
-            printf("[coop_cutscenes] Cutscene UI hooks installed successfully.")
+            clog("[coop_cutscenes] Cutscene UI hooks installed successfully.")
         end
     end)
 end
 
 function init()
-    printf("[coop_cutscenes] Initializing cutscene synchronizer...")
+    clog("[coop_cutscenes] Initializing cutscene synchronizer...")
     install_hooks()
 end
 
@@ -48,12 +63,20 @@ function update(delta)
     if not hooks_installed then
         install_hooks()
     end
+    if coop_main and coop_main.is_coop_host and not coop_main.is_coop_host() then
+        if db and db.actor and db.actor:has_info("mar_intro_scene_2_cameff_end") and db.actor:is_talking() then
+            pcall(function() db.actor:stop_talk() end)
+        end
+    end
 end
 
 function start_cutscene()
     if in_cutscene then return end
     in_cutscene = true
-    printf("[coop_cutscenes] Cutscene started - isolating view for co-op session")
+    if coop and coop.set_in_cutscene then
+        coop.set_in_cutscene(true)
+    end
+    clog("[coop_cutscenes] Cutscene started - isolating view for co-op session")
 
     if level and level.disable_input then
         level.disable_input()
@@ -65,7 +88,10 @@ end
 function stop_cutscene()
     if not in_cutscene then return end
     in_cutscene = false
-    printf("[coop_cutscenes] Cutscene stopped - restoring view")
+    if coop and coop.set_in_cutscene then
+        coop.set_in_cutscene(false)
+    end
+    clog("[coop_cutscenes] Cutscene stopped - restoring view")
 
     if level and level.enable_input then
         level.enable_input()

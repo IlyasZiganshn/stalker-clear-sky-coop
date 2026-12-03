@@ -1,0 +1,209 @@
+-- S.T.A.L.K.E.R.: Clear Sky Co-op Radial Action Wheel Gestures
+-- Press T (or trigger via command) to open the 8-gesture squad action wheel,
+-- broadcasting floating doll emotes + HUD notices across connected peers.
+
+local OP_GESTURE = 23
+
+local GESTURES = {
+    { id = 1, label = "Greeting",    tag = "[Wave]" },
+    { id = 2, label = "Clap",        tag = "[Clap]" },
+    { id = 3, label = "Point Ahead", tag = "[Look Ahead]" },
+    { id = 4, label = "Follow Me",   tag = "[Follow Me]" },
+    { id = 5, label = "Halt!",       tag = "[Halt!]" },
+    { id = 6, label = "Thanks!",     tag = "[Thanks]" },
+    { id = 7, label = "Facepalm",    tag = "[Facepalm]" },
+    { id = 8, label = "Pay Respect", tag = "[Salute]" },
+}
+
+local is_initialized = false
+local wheel_wnd = nil
+local wheel_open = false
+local was_t_held = false
+local dik_t = 0
+local last_cmd_ms = 0
+local last_gesture_notice = ""
+local notice_until_ms = 0
+
+local function glog(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    if not ok then msg = tostring(fmt) end
+    if log1 then
+        log1("* " .. msg)
+        if flush1 then flush1() end
+    elseif log then
+        log(msg)
+    end
+end
+
+local function close_wheel()
+    if wheel_wnd then
+        pcall(function() wheel_wnd:HideDialog() end)
+        wheel_wnd = nil
+    end
+    wheel_open = false
+end
+
+function trigger_gesture(gid)
+    local def = GESTURES[tonumber(gid) or 0]
+    if not def then return false end
+    local my_name = (coop and coop.local_name and coop.local_name()) or "Player"
+    last_gesture_notice = string.format("%s: %s", my_name, def.tag)
+    notice_until_ms = (time_global and time_global() or 0) + 3500
+
+    if coop and coop.send_event then
+        coop.send_event(OP_GESTURE, string.format("%s|%d|%s",
+            tostring(my_name):gsub("[|\r\n]", "_"), def.id, def.tag))
+    end
+    glog("[coop_gestures] Performed gesture #%d (%s)", def.id, def.label)
+    close_wheel()
+    return true
+end
+
+class "UICoopActionWheel" (CUIScriptWnd)
+
+function UICoopActionWheel:__init() super()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+
+    local bg = CUIStatic()
+    bg:SetAutoDelete(true)
+    bg:Init(312, 184, 400, 400)
+    pcall(function() bg:InitTexture("ui\\ui_noise", false) end)
+    bg:SetColor(GetARGB(220, 14, 22, 32))
+    self:AttachChild(bg)
+
+    local hdr = CUIStatic()
+    hdr:SetAutoDelete(true)
+    hdr:Init(322, 196, 380, 26)
+    hdr:SetText("SQUAD GESTURES (CLICK OR PRESS 1-8)")
+    hdr:SetTextColor(255, 0, 200, 255)
+    self:AttachChild(hdr)
+
+    for i, g in ipairs(GESTURES) do
+        local col = (i - 1) % 2
+        local row = math.floor((i - 1) / 2)
+        local bx = 332 + col * 184
+        local by = 236 + row * 72
+        local btn = CUIButton()
+        btn:SetAutoDelete(true)
+        btn:Init(bx, by, 174, 58)
+        btn:SetText(string.format("[%d] %s", g.id, g.label))
+        btn:SetTextColor(255, 240, 246, 252)
+        self:AttachChild(btn)
+        local cname = "btn_gest_" .. tostring(g.id)
+        self:Register(btn, cname)
+        local gid = g.id
+        self:AddCallback(cname, ui_events.BUTTON_CLICKED, function()
+            trigger_gesture(gid)
+        end, self)
+    end
+
+    local btn_close = CUIButton()
+    btn_close:SetAutoDelete(true)
+    btn_close:Init(412, 534, 200, 34)
+    btn_close:SetText("Close (T / Esc)")
+    btn_close:SetTextColor(255, 210, 220, 230)
+    self:AttachChild(btn_close)
+    self:Register(btn_close, "btn_gest_close")
+    self:AddCallback("btn_gest_close", ui_events.BUTTON_CLICKED, function()
+        close_wheel()
+    end, self)
+end
+
+function UICoopActionWheel:OnKeyboard(dik, keyboard_action)
+    if CUIScriptWnd.OnKeyboard(self, dik, keyboard_action) then
+        return true
+    end
+    if keyboard_action == ui_events.WINDOW_KEY_PRESSED then
+        if dik == DIK_keys.DIK_ESCAPE or (dik_t > 0 and dik == dik_t) then
+            close_wheel()
+            return true
+        end
+        for idx = 1, 8 do
+            local key_name = "DIK_" .. tostring(idx)
+            if DIK_keys[key_name] and dik == DIK_keys[key_name] then
+                trigger_gesture(idx)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function open_wheel()
+    if wheel_open then return end
+    local ok, wnd = pcall(function()
+        local w = UICoopActionWheel()
+        w:ShowDialog(true)
+        return w
+    end)
+    if ok and wnd then
+        wheel_wnd = wnd
+        wheel_open = true
+    end
+end
+
+local function on_gesture_event(sender, data)
+    local sname, gids, tag = tostring(data or ""):match("^([^|]+)|(%d+)|(.*)$")
+    if not sname then return end
+    local clean_tag = (tag and tag ~= "") and tag or "[Gesture]"
+    if sender and coop and coop.set_peer_gesture then
+        coop.set_peer_gesture(sender, clean_tag, 4000)
+    end
+    glog("[coop_gestures] Synced gesture from %s (net_id=%s): %s", sname, tostring(sender), clean_tag)
+end
+
+local function poll_gesture_cmd_file()
+    local fs = getFS()
+    if not fs then return end
+    local path = fs:update_path("$app_data_root$", "coop_gesture_cmd.txt")
+    local f = io.open(path, "r")
+    if not f then return end
+    local content = f:read("*all") or ""
+    f:close()
+    os.remove(path)
+
+    for line in string.gmatch(content, "[^\r\n]+") do
+        local gid = line:match("^gesture%s+(%d+)$")
+        if gid then
+            trigger_gesture(tonumber(gid))
+        elseif line:match("^toggle$") then
+            if wheel_open then close_wheel() else open_wheel() end
+        end
+    end
+end
+
+function init()
+    if is_initialized then return end
+    is_initialized = true
+    if coop_main and coop_main.register_event_handler then
+        coop_main.register_event_handler(OP_GESTURE, on_gesture_event)
+    end
+end
+
+function update(delta)
+    if not is_initialized then init() end
+    if not db or not db.actor or not db.actor:alive() or not coop or not coop.is_active or not coop.is_active() then
+        close_wheel()
+        return
+    end
+    if coop_lobby and coop_lobby.is_active and coop_lobby.is_active() then
+        close_wheel()
+        return
+    end
+
+    if dik_t == 0 and coop.keyname_to_dik then
+        dik_t = coop.keyname_to_dik("kT") or 0
+    end
+
+    local t_held = (dik_t > 0 and coop.is_key_held and coop.is_key_held(dik_t)) or false
+    if t_held and not was_t_held and not (coop.is_cutscene and coop.is_cutscene()) then
+        if wheel_open then close_wheel() else open_wheel() end
+    end
+    was_t_held = t_held
+
+    local now = time_global and time_global() or 0
+    if now - last_cmd_ms > 150 then
+        last_cmd_ms = now
+        poll_gesture_cmd_file()
+    end
+end

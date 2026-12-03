@@ -111,6 +111,18 @@ std::string NetServer::nameOfNetId(std::uint32_t netId) const {
     return {};
 }
 
+std::uint8_t NetServer::slotOfNetId(std::uint32_t netId) const {
+    if (netId == 0) {
+        return 0xFF;
+    }
+    for (const auto& [endpoint, peer] : peers_) {
+        if (peer.state() == PeerState::Joined && peer.netId() == netId) {
+            return peer.slot();
+        }
+    }
+    return 0xFF;
+}
+
 std::size_t NetServer::joinedCount() const {
     std::size_t count = 0;
     for (const auto& [endpoint, peer] : peers_) {

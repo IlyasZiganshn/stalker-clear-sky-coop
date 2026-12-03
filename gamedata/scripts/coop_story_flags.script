@@ -1,0 +1,248 @@
+-- S.T.A.L.K.E.R.: Clear Sky Co-op Story Flags & Pstor Replicator
+-- Hooks xr_logic.pstor_store and actor infoportion/flag transfers to synchronize
+-- campaign story variables across Host and Clients (including late join snapshots).
+
+local OP_SCRIPT_FLAG  = 0
+local OP_PSTOR_STORE  = 6
+local OP_COLLECT_FLAGS = 13
+
+local is_initialized = false
+local hooks_installed = false
+local in_remote_sync = false
+local last_hook_check_ms = 0
+local client_snapshot_requested = false
+local replicated_flags = {}
+
+local orig_pstor_store = nil
+
+local function slog(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    if not ok then msg = tostring(fmt) end
+    if log1 then
+        log1("* " .. msg)
+        if flush1 then flush1() end
+    elseif log then
+        log(msg)
+    end
+end
+
+local function is_ignored_pstor_var(varname)
+    if not varname or varname == "" then return true end
+    -- Ignore per-frame timers/UI/wounded evaluator internals that shouldn't cross peers
+    if string.sub(varname, 1, 6) == "_coop_" then return true end
+    if varname == "surge_timer" or varname == "ui_state" then return true end
+    if varname == "wounded_state" or varname == "wounded_sound" or varname == "wounded_fight" or varname == "wounded_victim" then return true end
+    if varname == "last_dialog_time" or varname == "actor_inside" then return true end
+    return false
+end
+
+local function encode_scalar(val)
+    local t = type(val)
+    if t == "number" then
+        return "n", tostring(val)
+    elseif t == "boolean" then
+        return "b", val and "1" or "0"
+    elseif t == "string" then
+        if #val <= 512 and not string.find(val, "[\r\n]") then
+            return "s", val
+        end
+    end
+    return nil, nil
+end
+
+local function decode_scalar(tcode, raw)
+    if tcode == "n" then
+        return tonumber(raw)
+    elseif tcode == "b" then
+        return (raw == "1" or raw == "true")
+    elseif tcode == "s" then
+        return raw
+    end
+    return nil
+end
+
+local function sanitize_payload_field(str)
+    return tostring(str or ""):gsub("[|\r\n]", "_")
+end
+
+function broadcast_pstor(obj_id, varname, val)
+    if in_remote_sync or not coop or not coop.send_event then return end
+    if is_ignored_pstor_var(varname) then return end
+
+    local tcode, encoded = encode_scalar(val)
+    if not tcode then return end
+
+    -- Identify object stably by section/name when non-actor
+    local obj_key = "actor"
+    if obj_id and obj_id ~= 0 then
+        local obj = level and level.object_by_id and level.object_by_id(obj_id)
+        obj_key = (obj and obj.name and obj:name()) or tostring(obj_id)
+    end
+
+    local key = obj_key .. ":" .. varname
+    local prev = replicated_flags[key]
+    if prev and prev.tcode == tcode and prev.encoded == encoded then
+        return
+    end
+
+    replicated_flags[key] = { obj_key = obj_key, varname = varname, tcode = tcode, encoded = encoded }
+    local payload = string.format("%s|%s|%s|%s",
+        sanitize_payload_field(obj_key),
+        sanitize_payload_field(varname),
+        tcode,
+        tostring(encoded))
+    coop.send_event(OP_PSTOR_STORE, payload)
+end
+
+local function apply_pstor_remote(obj_key, varname, tcode, encoded)
+    local val = decode_scalar(tcode, encoded)
+    if val == nil then return end
+
+    local key = obj_key .. ":" .. varname
+    local prev = replicated_flags[key]
+    if prev and prev.tcode == tcode and prev.encoded == encoded then
+        return
+    end
+
+    replicated_flags[key] = { obj_key = obj_key, varname = varname, tcode = tcode, encoded = encoded }
+
+    local target_id = nil
+    if obj_key == "actor" then
+        target_id = 0
+    elseif db and db.storage then
+        for oid, st in pairs(db.storage) do
+            if st and st.object and st.object.name and st.object:name() == obj_key then
+                target_id = oid
+                break
+            end
+        end
+        if not target_id then
+            target_id = tonumber(obj_key)
+        end
+    end
+
+    if target_id == nil or not db or not db.storage or not db.storage[target_id] then
+        return
+    end
+    if not db.storage[target_id].pstor then
+        db.storage[target_id].pstor = {}
+    end
+
+    in_remote_sync = true
+    db.storage[target_id].pstor[varname] = val
+    in_remote_sync = false
+    slog("[coop_story_flags] Synced pstor %s.%s = %s", tostring(obj_key), tostring(varname), tostring(val))
+end
+
+local function send_snapshot_to_peers()
+    if not coop or not coop.is_host or not coop.is_host() then return end
+    local sent = 0
+    if db and db.storage and db.storage[0] and db.storage[0].pstor then
+        for k, v in pairs(db.storage[0].pstor) do
+            if not is_ignored_pstor_var(k) then
+                local tcode, enc = encode_scalar(v)
+                if tcode then
+                    coop.send_event(OP_PSTOR_STORE, string.format("actor|%s|%s|%s",
+                        sanitize_payload_field(k), tcode, tostring(enc)))
+                    sent = sent + 1
+                end
+            end
+        end
+    end
+    for _, entry in pairs(replicated_flags) do
+        if entry.obj_key ~= "actor" then
+            coop.send_event(OP_PSTOR_STORE, string.format("%s|%s|%s|%s",
+                sanitize_payload_field(entry.obj_key),
+                sanitize_payload_field(entry.varname),
+                entry.tcode, tostring(entry.encoded)))
+            sent = sent + 1
+        end
+    end
+    slog("[coop_story_flags] Sent %d story flag(s) in snapshot", sent)
+end
+
+local function on_pstor_event(sender, data)
+    local obj_key, varname, tcode, encoded = tostring(data or ""):match("^([^|]+)|([^|]+)|([nbs])|(.*)$")
+    if not obj_key then return end
+    apply_pstor_remote(obj_key, varname, tcode, encoded)
+end
+
+local function on_script_flag_event(sender, data)
+    local flag_name, state_s = tostring(data or ""):match("^([^|]+)|([01])$")
+    if not flag_name or not db or not db.actor then return end
+    in_remote_sync = true
+    if state_s == "1" then
+        if not db.actor:has_info(flag_name) then db.actor:give_info_portion(flag_name) end
+    else
+        if db.actor:has_info(flag_name) then db.actor:disable_info_portion(flag_name) end
+    end
+    in_remote_sync = false
+end
+
+local function on_collect_flags_event(sender, data)
+    if coop and coop.is_host and coop.is_host() then
+        send_snapshot_to_peers()
+    end
+end
+
+local function install_hooks()
+    if hooks_installed then return end
+    if xr_logic and xr_logic.pstor_store and not orig_pstor_store then
+        orig_pstor_store = xr_logic.pstor_store
+        xr_logic.pstor_store = function(obj, varname, val)
+            orig_pstor_store(obj, varname, val)
+            local oid = (obj and obj.id and obj:id()) or 0
+            broadcast_pstor(oid, varname, val)
+        end
+        hooks_installed = true
+        slog("[coop_story_flags] Hooked xr_logic.pstor_store")
+    end
+end
+
+function set_story_flag(varname, val)
+    if db and db.actor and xr_logic and xr_logic.pstor_store then
+        xr_logic.pstor_store(db.actor, varname, val)
+    else
+        broadcast_pstor(0, varname, val)
+    end
+end
+
+function get_story_flag(varname)
+    if db and db.storage and db.storage[0] and db.storage[0].pstor and db.storage[0].pstor[varname] ~= nil then
+        return db.storage[0].pstor[varname]
+    end
+    local rec = replicated_flags["actor:" .. tostring(varname)]
+    if rec then
+        return decode_scalar(rec.tcode, rec.encoded)
+    end
+    return nil
+end
+
+function init()
+    if is_initialized then return end
+    is_initialized = true
+    if coop_main and coop_main.register_event_handler then
+        coop_main.register_event_handler(OP_SCRIPT_FLAG, on_script_flag_event)
+        coop_main.register_event_handler(OP_PSTOR_STORE, on_pstor_event)
+        coop_main.register_event_handler(OP_COLLECT_FLAGS, on_collect_flags_event)
+    end
+    install_hooks()
+end
+
+function update(delta)
+    if not is_initialized then init() end
+    local now = time_global and time_global() or 0
+    if not hooks_installed and now - last_hook_check_ms > 800 then
+        last_hook_check_ms = now
+        install_hooks()
+    end
+
+    if coop and coop.is_active and coop.is_active() and coop.is_host and not coop.is_host() then
+        if not client_snapshot_requested and db and db.actor and coop.peer_count and coop.peer_count() > 0 then
+            client_snapshot_requested = true
+            coop.send_event(OP_COLLECT_FLAGS, "req")
+        end
+    else
+        client_snapshot_requested = false
+    end
+end

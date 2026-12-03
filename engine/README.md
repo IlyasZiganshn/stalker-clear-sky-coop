@@ -96,10 +96,14 @@
   токены: `-nogameintro` раньше совпадал с `-nogame` и отключал игровой модуль
   (чёрное окно, уровень не грузится). После фикса `-nogameintro` действительно
   пропускает вступительную катсцену новой игры.
+- `engine/patches/0018-coop-game-exe.patch` — второй проект `ClearSkyCoopGame`:
+  отдельный `.exe` с внутренним маркером `-coop_game`. Лаунчер запускает его
+  первым, `xrEngine.exe` остаётся fallback. Маркер не меняет аргументы хоста и
+  джойна; по нему наш Lua-слой понимает, что запущен собственный рантайм.
 - `engine/apply.ps1` копирует файлы и `coopnet/` в дерево и применяет патчи; повторный
   запуск пропускает уже применённое.
 
-Проверено 2026-11-20: `apply.ps1` + `build.ps1` дают `xrEngine.exe`;
+Проверено 2026-11-30: `apply.ps1` + `build.ps1` дают `ClearSkyCoopGame.exe` и `xrEngine.exe`;
 `dumpbin /exports xrNetServer.dll` показывает `coop::BridgeTick`, `BridgeStartServer`,
 `BridgeStartClient`, `BridgeStop`, `BridgeStatus`, `BridgeActive`, `BridgePeerCount`,
 `BridgeSay`, `BridgeLastChat`, `BridgePublishLocalPlayer`, `BridgeRemotePlayers`,
@@ -107,16 +111,17 @@
 `BridgeTakeSpawns`, `BridgeTakeDespawns`; `dumpbin /imports xrGame.dll`
 подтверждает импорт `BridgePublishLocalPlayer`, `BridgeSetWorldInfo`,
 `BridgeSetLocalSpawn`, `BridgeTakeSpawns` и `BridgeTakeDespawns`.
-В игре не проверялось — нужна легальная копия Clear Sky 1.5.10.
+В игре проверялся только запуск собственного меню: `local\screenshots\game_menu_smoke.png`.
+Сам кооперативный геймплей требует ручного playtest’а — нужна легальная копия Clear Sky 1.5.10.
 
 ## Сборка
 
-Проверено 2026-11-20 на этой машине: `./engine/build.ps1` доводит решение до
-`engine/src/bin/x64/Release/xrEngine.exe` (Release x64).
+Проверено 2026-11-30 на этой машине: `./engine/build.ps1` доводит решение до
+`engine/src/bin/x64/Release/ClearSkyCoopGame.exe` и `engine/src/bin/x64/Release/xrEngine.exe` (Release x64).
 
 - Нужны: Visual Studio Build Tools 2022 (MSVC 14.44), MSBuild, Windows SDK 10.
   CMake для движка не используется — Windows-сборка идёт через `engine.sln`.
 - Зависимости: сабмодули (`Externals/*`) и NuGet-пакеты SDL2 2.32.4; `build.ps1`
   сам скачивает `nuget.exe` в `tools/_local/` и делает restore.
-- Выход: `engine/src/bin/x64/Release/` — `xrEngine.exe` и все DLL движка.
+- Выход: `engine/src/bin/x64/Release/` — `ClearSkyCoopGame.exe`, `xrEngine.exe` и все DLL движка.
 - Игра для сборки не нужна. Для запуска — легальная копия Clear Sky 1.5.10.

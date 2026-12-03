@@ -32,12 +32,17 @@ engine/src/
 
 # private session state: install paths, logs, test copies, notes about this PC
 /local/
+/coop_game/
 /diagnostics/
 /release/
 /bin/
 ClearSkyCoopLauncher.exe
+/app.ico
 launcher_config.ini
 /*.png
+.pytest_cache/
+__pycache__/
+*.pyc
 *.pdb
 *.ilk
 *.obj

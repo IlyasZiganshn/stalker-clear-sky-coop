@@ -1,0 +1,203 @@
+-- S.T.A.L.K.E.R.: Clear Sky Co-op 3D World Markers
+-- Mouse3 raycast ping replicated across teammates with map spot & HUD tracker.
+
+local OP_WORLD_MARKER = 22
+local MARKER_TTL_MS   = 12000
+
+local is_initialized = false
+local was_mouse3_held = false
+local dik_mouse3 = 0
+local last_cmd_ms = 0
+
+local active_markers = {} -- [sender_id] = { owner, x, y, z, label, obj_id, expires_at }
+local marker_wnd = nil
+local marker_attached = false
+
+local function mlog(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    if not ok then msg = tostring(fmt) end
+    if log1 then
+        log1("* " .. msg)
+        if flush1 then flush1() end
+    elseif log then
+        log(msg)
+    end
+end
+
+class "UIWorldMarkerHud" (CUIScriptWnd)
+
+function UIWorldMarkerHud:__init() super()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self:SetAutoDelete(false)
+
+    self.bg = CUIStatic()
+    self.bg:SetAutoDelete(true)
+    self.bg:Init(332, 68, 360, 44)
+    pcall(function() self.bg:InitTexture("ui\\ui_noise", false) end)
+    self.bg:SetColor(GetARGB(185, 16, 28, 38))
+    self:AttachChild(self.bg)
+
+    self.lbl = CUIStatic()
+    self.lbl:SetAutoDelete(true)
+    self.lbl:Init(342, 74, 340, 32)
+    self.lbl:SetTextComplexMode(true)
+    self.lbl:SetText("")
+    self.lbl:SetTextColor(255, 255, 218, 95)
+    self:AttachChild(self.lbl)
+end
+
+local function attach_hud()
+    if marker_attached or not level or not level.add_dialog_to_render then return end
+    if not marker_wnd then
+        local ok, wnd = pcall(function() return UIWorldMarkerHud() end)
+        if not ok or not wnd then return end
+        marker_wnd = wnd
+    end
+    pcall(function() level.add_dialog_to_render(marker_wnd) end)
+    marker_attached = true
+end
+
+local function detach_hud()
+    if not marker_attached then return end
+    if marker_wnd and level and level.remove_dialog_to_render then
+        pcall(function() level.remove_dialog_to_render(marker_wnd) end)
+    end
+    marker_attached = false
+end
+
+local function apply_marker(sender_id, owner_name, x, y, z, obj_id, label)
+    local now = time_global and time_global() or 0
+    local prev = active_markers[sender_id]
+    if prev and prev.obj_id and prev.obj_id < 65535 and level and level.map_remove_object_spot then
+        pcall(function() level.map_remove_object_spot(prev.obj_id, "mp_friend_location") end)
+    end
+
+    active_markers[sender_id] = {
+        owner = owner_name,
+        x = x, y = y, z = z,
+        obj_id = obj_id,
+        label = label,
+        expires_at = now + MARKER_TTL_MS,
+    }
+
+    if obj_id and obj_id < 65535 and level and level.map_add_object_spot then
+        pcall(function()
+            level.map_add_object_spot(obj_id, "mp_friend_location", owner_name .. ": " .. label)
+        end)
+    end
+    mlog("[coop_markers] Synced marker from %s (%s) at (%.1f, %.1f, %.1f)",
+        tostring(owner_name), tostring(label), x, y, z)
+end
+
+function ping_world_target()
+    if not db or not db.actor or not coop or not coop.raycast_world then return false end
+    local res = coop.raycast_world(120.0)
+    local my_pos = db.actor:position()
+    local x = (res and res.hit) and res.x or my_pos.x
+    local y = (res and res.hit) and res.y or my_pos.y
+    local z = (res and res.hit) and res.z or my_pos.z
+    local obj_id = (res and res.hit and res.obj_id) or 65535
+    local label = "Target"
+    if obj_id < 65535 and level and level.object_by_id then
+        local obj = level.object_by_id(obj_id)
+        if obj and obj.section then
+            label = obj:section() or "Object"
+        end
+    end
+    local owner = (coop.local_name and coop.local_name()) or "Player"
+    local my_id = (coop.local_net_id and coop.local_net_id()) or 1
+
+    apply_marker(my_id, owner, x, y, z, obj_id, label)
+    if coop.send_event then
+        coop.send_event(OP_WORLD_MARKER, string.format("%s|%.2f|%.2f|%.2f|%u|%s",
+            tostring(owner):gsub("[|\r\n]", "_"), x, y, z, tonumber(obj_id) or 65535, label))
+    end
+    mlog("[coop_markers] Placed local ping '%s' at (%.1f, %.1f, %.1f)", label, x, y, z)
+    return true
+end
+
+local function on_world_marker_event(sender, data)
+    local owner, xs, ys, zs, oids, lbl = tostring(data or ""):match("^([^|]+)|([^|]+)|([^|]+)|([^|]+)|(%d+)|?(.*)$")
+    if not owner then return end
+    apply_marker(sender or 0, owner, tonumber(xs) or 0, tonumber(ys) or 0, tonumber(zs) or 0, tonumber(oids) or 65535, lbl or "Target")
+end
+
+local function poll_marker_cmd_file()
+    local fs = getFS()
+    if not fs then return end
+    local path = fs:update_path("$app_data_root$", "coop_marker_cmd.txt")
+    local f = io.open(path, "r")
+    if not f then return end
+    local content = f:read("*all") or ""
+    f:close()
+    os.remove(path)
+
+    for line in string.gmatch(content, "[^\r\n]+") do
+        local cmd = line:match("^%s*(.-)%s*$")
+        if cmd == "ping" then
+            ping_world_target()
+        elseif cmd == "clear" then
+            active_markers = {}
+        end
+    end
+end
+
+function init()
+    if is_initialized then return end
+    is_initialized = true
+    if coop_main and coop_main.register_event_handler then
+        coop_main.register_event_handler(OP_WORLD_MARKER, on_world_marker_event)
+    end
+end
+
+function update(delta)
+    if not is_initialized then init() end
+    if not db or not db.actor or not db.actor:alive() or not coop or not coop.is_active or not coop.is_active() then
+        detach_hud()
+        return
+    end
+    if coop_lobby and coop_lobby.is_active and coop_lobby.is_active() then
+        detach_hud()
+        return
+    end
+
+    if dik_mouse3 == 0 and coop.keyname_to_dik then
+        dik_mouse3 = coop.keyname_to_dik("mouse3") or 0
+    end
+
+    local m3 = (dik_mouse3 > 0 and coop.is_key_held and coop.is_key_held(dik_mouse3)) or false
+    if m3 and not was_mouse3_held and not (coop.is_cutscene and coop.is_cutscene()) then
+        ping_world_target()
+    end
+    was_mouse3_held = m3
+
+    local now = time_global and time_global() or 0
+    if now - last_cmd_ms > 150 then
+        last_cmd_ms = now
+        poll_marker_cmd_file()
+    end
+
+    local lines = {}
+    local my_pos = db.actor:position()
+    for sid, m in pairs(active_markers) do
+        if now >= m.expires_at then
+            if m.obj_id and m.obj_id < 65535 and level and level.map_remove_object_spot then
+                pcall(function() level.map_remove_object_spot(m.obj_id, "mp_friend_location") end)
+            end
+            active_markers[sid] = nil
+        else
+            local dx, dy, dz = m.x - my_pos.x, m.y - my_pos.y, m.z - my_pos.z
+            local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            table.insert(lines, string.format("[PING] %s: %s (%.0fm)", m.owner, m.label, dist))
+        end
+    end
+
+    if #lines > 0 and not (coop.is_cutscene and coop.is_cutscene()) then
+        attach_hud()
+        if marker_wnd then
+            marker_wnd.lbl:SetText(table.concat(lines, "\n"))
+        end
+    else
+        detach_hud()
+    end
+end

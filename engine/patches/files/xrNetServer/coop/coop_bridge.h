@@ -142,6 +142,9 @@ XRNETSERVER_API u32 BridgeTakeAutoDump();
 // Tells the bridge which level and game clock the local process is on. Call it
 // every frame; outgoing world info is throttled.
 XRNETSERVER_API void BridgeSetWorldInfo(pcstr levelName, u64 gameTimeMs);
+// Clears level-scoped spawn/remote state when the game unloads a level (e.g.
+// same-level save reload / quickload) so known spawns cleanly respawn.
+XRNETSERVER_API void BridgeOnLevelStop();
 // Returns true and copies the level name if the host moved to a different level.
 XRNETSERVER_API bool BridgeTakeLevelChange(char* out, u32 capacity);
 // Server game clock as this client estimates it (last sample + local time);
@@ -150,4 +153,40 @@ XRNETSERVER_API u64 BridgeServerGameTime();
 
 // One-line state for console output; the buffer is owned by the bridge.
 XRNETSERVER_API pcstr BridgeStatus();
+
+// Typed reliable script/gameplay events and replicated per-peer status (HP,
+// downed flag, slot, name, visual skin) for up to 4 squad members.
+constexpr u32 kCoopEventPayloadMax = 2048;
+
+struct CoopScriptEvent
+{
+    u8 opcode = 0;
+    u32 senderNetId = 0;
+    u32 payloadLen = 0;
+    char payload[kCoopEventPayloadMax + 1] = {};
+};
+
+struct RemotePeerStatus
+{
+    u32 netId = 0;
+    u8 slot = 0;
+    float health = 1.0f;
+    bool downed = false;
+    char name[64] = {};
+    char skinVisual[128] = {};
+};
+
+XRNETSERVER_API u32 BridgeLocalNetId();
+XRNETSERVER_API pcstr BridgeLocalPlayerName();
+XRNETSERVER_API u8 BridgeLocalSlot();
+XRNETSERVER_API void BridgeSetLocalStatus(float health, bool downed, pcstr skinVisual);
+XRNETSERVER_API u32 BridgeGetPeerStatuses(RemotePeerStatus* out, u32 capacity);
+XRNETSERVER_API bool BridgeGetPeerStatus(u32 netId, RemotePeerStatus* out);
+XRNETSERVER_API bool BridgeSendEvent(u8 opcode, const void* payload, u32 payloadLen);
+XRNETSERVER_API bool BridgeTakeEvent(CoopScriptEvent* out);
+
+// P2P / NAT traversal helpers over the active UDP game socket.
+XRNETSERVER_API bool BridgePunchPeer(pcstr host, u16 port);
+XRNETSERVER_API bool BridgeDiscoverPublicEndpoint(pcstr stunIp, u16 stunPort,
+    char* outEndpoint, u32 capacity, u32 timeoutMs);
 } // namespace coop

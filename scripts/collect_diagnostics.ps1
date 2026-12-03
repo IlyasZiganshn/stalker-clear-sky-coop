@@ -81,17 +81,33 @@ function Collect-InstanceData([string]$dir, [string]$role) {
         return
     }
 
-    # Binaries metadata
-    $engineExe = Join-Path $resolved 'bin\x64\xrEngine.exe'
-    if (Test-Path $engineExe) {
-        $exeItem = Get-Item $engineExe
-        $exeInfo = [ordered]@{
-            Path = $engineExe
-            Size = $exeItem.Length
-            LastWriteTimeUtc = $exeItem.LastWriteTimeUtc.ToString('o')
-            FileVersion = $exeItem.VersionInfo.FileVersion
+    # Binaries metadata (own executable preferred, fallback kept for compatibility)
+    $exeCandidates = @(
+        (Join-Path $resolved 'bin\x64\ClearSkyCoopGame.exe'),
+        (Join-Path $resolved 'bin\x64\xrEngine.exe')
+    )
+    $exeItems = @()
+    foreach ($exeCandidate in $exeCandidates) {
+        if (-not (Test-Path $exeCandidate)) { continue }
+        $item = Get-Item $exeCandidate
+        $exeItems += [ordered]@{
+            Path = $exeCandidate
+            Size = $item.Length
+            LastWriteTimeUtc = $item.LastWriteTimeUtc.ToString('o')
+            FileVersion = $item.VersionInfo.FileVersion
         }
-        $exeInfo | ConvertTo-Json | Set-Content -Path (Join-Path $roleDir 'binary_info.json') -Encoding UTF8
+    }
+
+    if ($exeItems.Count -gt 0) {
+        $preferred = $exeItems[0]
+        $exeInfo = [ordered]@{
+            Path = $preferred['Path']
+            Size = $preferred['Size']
+            LastWriteTimeUtc = $preferred['LastWriteTimeUtc']
+            FileVersion = $preferred['FileVersion']
+            Executables = $exeItems
+        }
+        $exeInfo | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $roleDir 'binary_info.json') -Encoding UTF8
     }
 
     $appData = Join-Path $resolved '_appdata_'

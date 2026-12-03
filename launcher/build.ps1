@@ -16,6 +16,10 @@ if (-not (Test-Path $targetDir)) {
 }
 
 $outExe = Join-Path $targetDir 'ClearSkyCoopLauncher.exe'
+$iconPath = Join-Path $launcherDir 'assets\app.ico'
+if (-not (Test-Path $iconPath)) {
+    throw "Launcher icon not found: $iconPath (run scripts/dev/make_icon.ps1)"
+}
 
 # Locate csc.exe
 $csc = $null
@@ -39,7 +43,7 @@ if (-not $csc) {
 
 Write-Host "==> Compiling ClearSkyCoopLauncher using $csc..."
 
-$sources = Get-ChildItem -Path $srcDir -Filter '*.cs' | ForEach-Object { $_.FullName }
+$sources = Get-ChildItem -Path $srcDir -Filter '*.cs' -Recurse | ForEach-Object { $_.FullName }
 $targetType = if ($ConsoleMode) { 'exe' } else { 'winexe' }
 
 $cscArgs = @(
@@ -47,6 +51,7 @@ $cscArgs = @(
     "-out:$outExe",
     "-platform:x64",
     "-optimize+",
+    "-win32icon:$iconPath",
     "-r:System.dll",
     "-r:System.Core.dll",
     "-r:System.Windows.Forms.dll",
@@ -63,10 +68,13 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "==> ClearSkyCoopLauncher built successfully: $outExe"
 
+Copy-Item -Path $iconPath -Destination (Join-Path $targetDir 'app.ico') -Force
+
 # Also copy to repo root if built to bin
 $rootExe = Join-Path (Split-Path -Parent $launcherDir) 'ClearSkyCoopLauncher.exe'
 if ($outExe -ne $rootExe) {
     Copy-Item -Path $outExe -Destination $rootExe -Force
+    Copy-Item -Path $iconPath -Destination (Join-Path (Split-Path -Parent $rootExe) 'app.ico') -Force
     Write-Host "==> Copied launcher to root: $rootExe"
 }
 

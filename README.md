@@ -11,15 +11,17 @@ Cooperative multiplayer campaign framework (2–4 players) for **S.T.A.L.K.E.R.:
 | Component | Role |
 |---|---|
 | `coopnet/` | Standalone C++20 reliable/unreliable UDP transport, framing, handshake, delta snapshots, RTT measurement, movement prediction, and actor interpolation. |
-| `engine/` | Reproducible patch queue (`engine/patches/*.patch` + `engine/patches/files/`) applied over pinned OpenXRay commit (`engine/upstream.txt`). |
-| `gamedata/scripts/` | Lua co-op gameplay layer: story task sync (`coop_tasks.script`), dialog gating (`coop_dialogs.script`), story cutscene sync (`coop_cutscenes.script`), and in-game Ready/Skin lobby (`coop_lobby.script`). |
-| `launcher/` | C# WinForms launcher (`ClearSkyCoopLauncher.exe`) with 4 tactical views (`Lobby & Radar`, `Host Campaign`, `Mod & Config`, `Diagnostics`), LAN beacon discovery, mod deployment, and diagnostics bundle export. |
+| `engine/` | Reproducible patch queue (`engine/patches/*.patch` + `engine/patches/files/`) applied over pinned OpenXRay commit (`engine/upstream.txt`), including the own `ClearSkyCoopGame.exe` entry point (`xrEngine.exe` stays as fallback). |
+| `gamedata/scripts/` | Lua co-op gameplay layer plus the own main menu (`coop_main_menu.xml`, `ui_main_menu.script`, `coop_main_menu.script`): story task sync (`coop_tasks.script`), dialog gating (`coop_dialogs.script`), story cutscene sync (`coop_cutscenes.script`), and in-game Ready/Skin lobby (`coop_lobby.script`). |
+| `launcher/` | C# WinForms launcher (`ClearSkyCoopLauncher.exe`) with four flat, high-contrast views (`Sessions`, `Host co-op session`, `Settings`, `Diagnostics`), LAN beacon discovery, isolated runtime deployment, and diagnostics bundle export. |
 | `tools/` & `scripts/` | Network relay simulator (`net_sim`), standalone echo/snapshot/movement test binaries, release packager, and 2-player live test harnesses. |
 
-### Key Implemented Gameplay Features
-- **Host-Authoritative Multiplayer Session**: Direct UDP co-op host/join flow with automatic player spawn sync, remote actor animation/pose interpolation, and level-matching verification.
-- **Cooperative Interaction & Survival**: Shared squad HUD/minimap marker & overhead health/nameplate, reduced friendly fire, downed-state ally revival/exchange, and story progression sync (tasks, dialogs, infoportions, cutscenes).
+### Implemented gameplay systems (code-level; manual playtest pending)
+- **Host-Authoritative Multiplayer Session**: direct UDP co-op host/join flow with automatic player spawn sync, remote actor animation/pose interpolation, and level-matching verification.
+- **Cooperative Interaction & Survival**: shared squad HUD/minimap marker & overhead health/nameplate, reduced friendly fire, downed-state ally revival/exchange, and story progression sync (tasks, dialogs, infoportions, cutscenes).
 - **In-Game Pre-Match Lobby (`coop_lobby.script`)**: Players select character skins inside the game (not in the launcher) and click **`Ready`**. Changing skins resets **`Ready`** state. When a saved game exists on the Host, only **`Continue`** is shown; when no save exists, both **`Continue`** and **`New Game`** are shown. The Host can start gameplay only after all players are marked **`Ready`**.
+
+These systems are implemented in code. The own menu launch was smoke-tested; the full co-op flow still needs a manual two-machine playtest (see [docs/TESTING.md](docs/TESTING.md)).
 
 ---
 
@@ -40,12 +42,13 @@ Cooperative multiplayer campaign framework (2–4 players) for **S.T.A.L.K.E.R.:
 
 1. Download or extract the packaged co-op release (or build from source using the steps below).
 2. Run **`ClearSkyCoopLauncher.exe`**.
-3. Open **Mod & Config**: confirm the path to your S.T.A.L.K.E.R.: Clear Sky installation and deploy the co-op binaries & `gamedata/scripts/`.
-4. **Host**: Go to **Host Campaign**, set player name, server name, and UDP port (`27016`), and click **Start Host**.
-5. **Client**: Go to **Lobby & Radar**, select a discovered LAN host (or enter Host IP/port directly), and click **Join**.
-6. Inside the **In-Game Lobby**, each player chooses a skin and clicks **`Ready`**. Once everyone is ready, the Host clicks **`Continue`** or **`New Game`**.
+3. Open **Settings**: confirm the path to your S.T.A.L.K.E.R.: Clear Sky installation and click **Deploy runtime**. The status should read **Isolated runtime ready**. The isolated runtime starts through **`ClearSkyCoopGame.exe`**; `xrEngine.exe` is kept only as fallback. Use **Firewall** if Windows blocks the game.
+4. In the game's own menu use **`NEW CO-OP CAMPAIGN`**, **`LOAD SAVED GAME`**, or **`SETTINGS`**. The menu is our own Lua/XML layer, not the vanilla `ui_mm_main.xml`; opening the menu was smoke-tested, gameplay still needs a manual playtest.
+5. **Host**: go to **Host co-op session**, set the callsign and UDP port (`27016`), then click **Start game**. For Internet/VPN sessions, send **Copy invite code** or **Copy IP** to the other player.
+6. **Client**: go to **Sessions**, enter a name, select a discovered host and click **Join game**. For a direct connection, enter the host address and port, then click **Connect**.
+7. If both sides reach the in-game lobby, each player picks a skin and clicks **`Ready`**; the host then starts **`Continue`** or **`New Game`**. This last step is not confirmed without a two-machine playtest.
 
-See [docs/INSTALL.md](docs/INSTALL.md) for detailed troubleshooting and player instructions.
+See [docs/INSTALL.md](docs/INSTALL.md) for detailed setup and the manual playtest checklist.
 
 ---
 
@@ -88,8 +91,8 @@ More build details: [docs/BUILD.md](docs/BUILD.md) and [engine/README.md](engine
 ├── docs/                Architecture, wire protocol, roadmap, build, install & test guides
 ├── engine/              Pinned upstream OpenXRay commit & ordered patches (no engine/src in git)
 ├── gamedata/            Co-op Lua scripts only (no proprietary GSC assets)
-├── launcher/            C# WinForms Clear Sky Tactical PDA launcher
-├── scripts/             Build, deployment, packaging & live 2-player verification scripts
+├── launcher/            C# WinForms Clear Sky PDA launcher (`src/Core`, `src/Net`, `src/UI`)
+├── scripts/             Top-level build/deploy/package scripts, `dev/` tools & `tests/` (`relay`, `launcher`, `coop`)
 └── tools/               UDP relay simulator and coopnet integration test binaries
 ```
 

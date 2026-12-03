@@ -66,6 +66,8 @@ public:
     // Name the peer sent in C_HELLO; empty when the peer is unknown or has
     // not joined yet.
     std::string nameOfNetId(std::uint32_t netId) const;
+    // Assigned 0-based client slot of a joined net_id, or 0xFF if unknown.
+    std::uint8_t slotOfNetId(std::uint32_t netId) const;
     std::size_t peerCount() const { return peers_.size(); }
     std::size_t joinedCount() const;
     std::size_t droppedDatagrams() const { return droppedDatagrams_; }

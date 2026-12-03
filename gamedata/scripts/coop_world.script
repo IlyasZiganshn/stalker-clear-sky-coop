@@ -1,0 +1,361 @@
+-- S.T.A.L.K.E.R.: Clear Sky Co-op World Synchronizer
+-- Synchronizes interactive doors/buttons/codepads (ph_door, ph_button, ph_code),
+-- Blowout/Surge stages, Group Level-Changer proximity/gate, and Party Wipe reload.
+
+local OP_SURGE      = 11
+local OP_SLEEP      = 14
+local OP_DOOR_STATE = 24
+local OP_LEVEL_GATE = 25
+local OP_PARTY_WIPE = 26
+
+local is_initialized = false
+local in_remote_sync = false
+local hooks_installed = { door = false, button = false, code = false, surge = false }
+local last_hook_ms = 0
+local last_cmd_ms = 0
+local synced_doors = {}
+
+local party_wipe_triggered = false
+local party_wipe_reload_at = 0
+local wipe_banner_wnd = nil
+local wipe_banner_attached = false
+
+local orig_door_open = nil
+local orig_door_close = nil
+local orig_button_use = nil
+local orig_code_recv = nil
+local orig_surge_start = nil
+local orig_surge_finish = nil
+
+local function wlog(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    if not ok then msg = tostring(fmt) end
+    if log1 then
+        log1("* " .. msg)
+        if flush1 then flush1() end
+    elseif log then
+        log(msg)
+    end
+end
+
+local function find_object_by_name(name)
+    if not name or name == "" then return nil end
+    if db and db.storage then
+        for _, st in pairs(db.storage) do
+            if st and st.object and st.object.name and st.object:name() == name then
+                return st.object
+            end
+        end
+    end
+    return nil
+end
+
+local function on_door_event(sender, data)
+    local kind, obj_name, action, arg = tostring(data or ""):match("^([^|]+)|([^|]+)|([^|]+)|?(.*)$")
+    if not kind or not obj_name then return end
+    synced_doors[obj_name] = action .. ":" .. tostring(arg or "")
+    wlog("[coop_world] Synced world interaction: %s/%s -> %s (%s)", kind, obj_name, action, tostring(arg or ""))
+
+    local obj = find_object_by_name(obj_name)
+    if not obj then return end
+    local st = db and db.storage and db.storage[obj:id()]
+    if not st then return end
+
+    in_remote_sync = true
+    pcall(function()
+        if kind == "door" and st.ph_door and st.ph_door.action then
+            local act = st.ph_door.action
+            if action == "open" and act.open_door then
+                act:open_door(arg == "1")
+            elseif action == "close" and act.close_door then
+                act:close_door(arg == "1")
+            end
+        elseif kind == "button" and st.ph_button and st.ph_button.action and st.ph_button.action.use_callback then
+            st.ph_button.action:use_callback(db.actor)
+        elseif kind == "code" and st.ph_code and st.ph_code.action and st.ph_code.action.OnNumberReceive then
+            st.ph_code.action:OnNumberReceive(arg)
+        end
+    end)
+    in_remote_sync = false
+end
+
+local function on_surge_event(sender, data)
+    local state, arg = tostring(data or ""):match("^([^|]+)|?(.*)$")
+    if not state then return end
+    wlog("[coop_world] Synced Surge event from host: state=%s (%s)", state, tostring(arg or ""))
+    if not surge_manager or not surge_manager.get_surge_manager then return end
+    local sm = surge_manager.get_surge_manager()
+    if not sm then return end
+    in_remote_sync = true
+    pcall(function()
+        if state == "start" and sm.start then
+            sm:start(true)
+        elseif state == "finish" and sm.end_surge then
+            sm:end_surge(true)
+        end
+    end)
+    in_remote_sync = false
+end
+
+local function on_party_wipe_event(sender, data)
+    wlog("[coop_world] Received Party Wipe sync from host: %s", tostring(data or ""))
+end
+
+local function on_level_gate_event(sender, data)
+    wlog("[coop_world] Party level-gate notification: %s", tostring(data or ""))
+end
+
+local function install_world_hooks()
+    if not hooks_installed.door and ph_door and ph_door.action_door then
+        if ph_door.action_door.open_door and not orig_door_open then
+            orig_door_open = ph_door.action_door.open_door
+            ph_door.action_door.open_door = function(self, disable_snd)
+                orig_door_open(self, disable_snd)
+                if not in_remote_sync and self.object and coop and coop.send_event then
+                    local nm = self.object:name()
+                    synced_doors[nm] = "open"
+                    coop.send_event(OP_DOOR_STATE, string.format("door|%s|open|%d", nm, disable_snd and 1 or 0))
+                end
+            end
+        end
+        if ph_door.action_door.close_door and not orig_door_close then
+            orig_door_close = ph_door.action_door.close_door
+            ph_door.action_door.close_door = function(self, disable_snd)
+                orig_door_close(self, disable_snd)
+                if not in_remote_sync and self.object and coop and coop.send_event then
+                    local nm = self.object:name()
+                    synced_doors[nm] = "close"
+                    coop.send_event(OP_DOOR_STATE, string.format("door|%s|close|%d", nm, disable_snd and 1 or 0))
+                end
+            end
+        end
+        if orig_door_open or orig_door_close then
+            hooks_installed.door = true
+            wlog("[coop_world] Hooked ph_door actions")
+        end
+    end
+
+    if not hooks_installed.button and ph_button and ph_button.action_button and ph_button.action_button.use_callback and not orig_button_use then
+        orig_button_use = ph_button.action_button.use_callback
+        ph_button.action_button.use_callback = function(self, victim)
+            orig_button_use(self, victim)
+            if not in_remote_sync and self.object and coop and coop.send_event then
+                local nm = self.object:name()
+                synced_doors[nm] = "press"
+                coop.send_event(OP_DOOR_STATE, string.format("button|%s|press|1", nm))
+            end
+        end
+        hooks_installed.button = true
+        wlog("[coop_world] Hooked ph_button actions")
+    end
+
+    if not hooks_installed.code and ph_code and ph_code.codepad and ph_code.codepad.OnNumberReceive and not orig_code_recv then
+        orig_code_recv = ph_code.codepad.OnNumberReceive
+        ph_code.codepad.OnNumberReceive = function(self, text)
+            orig_code_recv(self, text)
+            if not in_remote_sync and self.object and coop and coop.send_event then
+                local nm = self.object:name()
+                coop.send_event(OP_DOOR_STATE, string.format("code|%s|code|%s", nm, tostring(text or "")))
+            end
+        end
+        hooks_installed.code = true
+        wlog("[coop_world] Hooked ph_code actions")
+    end
+
+    if not hooks_installed.surge and surge_manager and surge_manager.CSurgeManager then
+        local cls = surge_manager.CSurgeManager
+        if cls.start and not orig_surge_start then
+            orig_surge_start = cls.start
+            cls.start = function(self, manual)
+                orig_surge_start(self, manual)
+                if not in_remote_sync and coop and coop.is_host and coop.is_host() and coop.send_event then
+                    coop.send_event(OP_SURGE, "start|1")
+                    wlog("[coop_world] Broadcast Surge START to squad")
+                end
+            end
+            hooks_installed.surge = true
+        end
+        if cls.end_surge and not orig_surge_finish then
+            orig_surge_finish = cls.end_surge
+            cls.end_surge = function(self, manual)
+                orig_surge_finish(self, manual)
+                if not in_remote_sync and coop and coop.is_host and coop.is_host() and coop.send_event then
+                    coop.send_event(OP_SURGE, "finish|1")
+                    wlog("[coop_world] Broadcast Surge FINISH to squad")
+                end
+            end
+            hooks_installed.surge = true
+        end
+    end
+end
+
+local function is_squad_wiped()
+    if not db or not db.actor then return false end
+    if not coop or not coop.is_active or not coop.is_active() or (coop.peer_count and coop.peer_count() == 0) then
+        return false
+    end
+    if db.actor:alive() then
+        return false
+    end
+    local peers = coop.get_peers and coop.get_peers() or {}
+    for _, p in ipairs(peers) do
+        if not p.is_local then
+            if (p.health or 0) > 0.01 or p.downed then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function find_latest_save()
+    if coop_lobby and coop_lobby.detect_saved_game then
+        local has_save, save_name = coop_lobby.detect_saved_game()
+        if has_save and save_name then
+            return save_name
+        end
+    end
+    return nil
+end
+
+local function show_wipe_banner(text)
+    if not wipe_banner_wnd and level and level.add_dialog_to_render then
+        local w = CUIScriptWnd()
+        w:SetWndRect(Frect():set(0, 0, 1024, 768))
+        w:SetAutoDelete(false)
+        local st = CUIStatic()
+        st:SetAutoDelete(true)
+        st:Init(262, 220, 500, 64)
+        st:SetColor(GetARGB(220, 60, 14, 14))
+        st:SetText(text)
+        st:SetTextColor(255, 255, 110, 110)
+        w:AttachChild(st)
+        w.lbl = st
+        wipe_banner_wnd = w
+    end
+    if wipe_banner_wnd and not wipe_banner_attached and level and level.add_dialog_to_render then
+        pcall(function() level.add_dialog_to_render(wipe_banner_wnd) end)
+        wipe_banner_attached = true
+    end
+end
+
+local function hide_wipe_banner()
+    if wipe_banner_attached and wipe_banner_wnd and level and level.remove_dialog_to_render then
+        pcall(function() level.remove_dialog_to_render(wipe_banner_wnd) end)
+        wipe_banner_attached = false
+    end
+end
+
+local function check_party_wipe(now)
+    if db and db.actor and db.actor:alive() then
+        if party_wipe_triggered then
+            party_wipe_triggered = false
+            hide_wipe_banner()
+        end
+        return
+    end
+
+    if is_squad_wiped() then
+        if not party_wipe_triggered then
+            party_wipe_triggered = true
+            party_wipe_reload_at = now + 2500
+            show_wipe_banner("SQUAD WIPED! Reloading Host Save in 2.5s...")
+            wlog("[coop_world] All squad members dead -> scheduling Host save reload")
+            if coop and coop.is_host and coop.is_host() and coop.send_event then
+                coop.send_event(OP_PARTY_WIPE, "reloading")
+            end
+        elseif coop and coop.is_host and coop.is_host() and now >= party_wipe_reload_at then
+            party_wipe_reload_at = now + 5000
+            local save_name = find_latest_save()
+            local console = get_console()
+            if console and save_name then
+                wlog("[coop_world] Party wipe auto-reloading host save: %s", save_name)
+                hide_wipe_banner()
+                console:execute("load " .. save_name)
+            elseif console then
+                wlog("[coop_world] Party wipe auto-reloading last save")
+                hide_wipe_banner()
+                console:execute("load_last_save")
+            end
+        end
+    end
+end
+
+local function poll_world_cmd_file()
+    local fs = getFS()
+    if not fs then return end
+    local path = fs:update_path("$app_data_root$", "coop_world_cmd.txt")
+    local f = io.open(path, "r")
+    if not f then return end
+    local content = f:read("*all") or ""
+    f:close()
+    os.remove(path)
+
+    for line in string.gmatch(content, "[^\r\n]+") do
+        local cmd = line:match("^%s*(.-)%s*$")
+        local p_key, p_val = cmd:match("^pstor%s+(%S+)%s+(.+)$")
+        local d_name, d_act = cmd:match("^door%s+(%S+)%s+(%S+)$")
+        local s_act = cmd:match("^surge%s+(%S+)$")
+        if p_key and coop_story_flags and coop_story_flags.set_story_flag then
+            local num = tonumber(p_val)
+            coop_story_flags.set_story_flag(p_key, num ~= nil and num or p_val)
+            wlog("[coop_world] Exec pstor %s = %s", p_key, tostring(p_val))
+        elseif d_name and coop and coop.send_event then
+            coop.send_event(OP_DOOR_STATE, string.format("door|%s|%s|0", d_name, d_act))
+            wlog("[coop_world] Exec door sync %s -> %s", d_name, d_act)
+        elseif s_act and coop and coop.send_event then
+            coop.send_event(OP_SURGE, s_act .. "|1")
+            wlog("[coop_world] Exec surge sync -> %s", s_act)
+        elseif cmd == "wipe_test" then
+            wlog("[coop_world] Simulated Party Wipe trigger")
+            party_wipe_triggered = true
+            if coop and coop.send_event then
+                coop.send_event(OP_PARTY_WIPE, "reloading")
+            end
+        end
+    end
+end
+
+function can_party_transition(max_dist_m)
+    local limit = max_dist_m or 35.0
+    if not db or not db.actor or not coop or not coop.get_peers then return true end
+    local my_pos = db.actor:position()
+    for _, p in ipairs(coop.get_peers()) do
+        if (not p.is_local) and p.x then
+            local dx, dy, dz = p.x - my_pos.x, p.y - my_pos.y, p.z - my_pos.z
+            local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if d > limit then
+                coop.send_event(OP_LEVEL_GATE, string.format("wait|%.1f", d))
+                wlog("[coop_world] Waiting for teammate before level transition (%.1fm > %.1fm)", d, limit)
+                return false
+            end
+        end
+    end
+    return true
+end
+
+function init()
+    if is_initialized then return end
+    is_initialized = true
+    if coop_main and coop_main.register_event_handler then
+        coop_main.register_event_handler(OP_DOOR_STATE, on_door_event)
+        coop_main.register_event_handler(OP_SURGE, on_surge_event)
+        coop_main.register_event_handler(OP_LEVEL_GATE, on_level_gate_event)
+        coop_main.register_event_handler(OP_PARTY_WIPE, on_party_wipe_event)
+    end
+    install_world_hooks()
+end
+
+function update(delta)
+    if not is_initialized then init() end
+    local now = time_global and time_global() or 0
+    if now - last_hook_ms > 900 then
+        last_hook_ms = now
+        install_world_hooks()
+    end
+    if now - last_cmd_ms > 150 then
+        last_cmd_ms = now
+        poll_world_cmd_file()
+    end
+    check_party_wipe(now)
+end

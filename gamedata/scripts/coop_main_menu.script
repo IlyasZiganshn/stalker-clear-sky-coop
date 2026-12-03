@@ -1,0 +1,203 @@
+-- Own entry point helpers for the proprietary Clear Sky co-op runtime.
+-- Loaded from gamedata/scripts/coop_main_menu.script.
+-- Every engine call goes through pcall: the menu must still open if a
+-- co-op binding is unavailable (for example in the fallback xrEngine.exe).
+
+local coop_main_menu = {}
+
+local DEFAULT_PORT = 27016
+local DEFAULT_DIFFICULTY = "gd_stalker"
+local DIFFICULTIES = {
+    { id = "gd_novice",  label = "NOVICE" },
+    { id = "gd_stalker", label = "STALKER" },
+    { id = "gd_veteran", label = "VETERAN" },
+    { id = "gd_master",  label = "MASTER" },
+}
+
+local function safe_call(fn, ...)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, result = pcall(fn, ...)
+    if ok then
+        return result
+    end
+    return nil
+end
+
+local function log(fmt, ...)
+    safe_call(printf, fmt, ...)
+end
+
+local function app_data_path(name)
+    local fs = safe_call(getFS)
+    if not fs or not fs.update_path then return nil end
+    local ok, path = pcall(fs.update_path, fs, "$app_data_root$", name)
+    if ok and path then return tostring(path) end
+    return nil
+end
+
+local function read_setting(name, default)
+    local path = app_data_path(name)
+    if not path then return default end
+    local ok, f = pcall(io.open, path, "r")
+    if not ok or not f then return default end
+    local line = f:read("*l")
+    f:close()
+    if line and line ~= "" then
+        return (string.gsub(line, "^%s*(.-)%s*$", "%1"))
+    end
+    return default
+end
+
+local function write_setting(name, value)
+    local path = app_data_path(name)
+    if not path then return false end
+    local ok, f = pcall(io.open, path, "w")
+    if not ok or not f then return false end
+    f:write(tostring(value))
+    f:close()
+    return true
+end
+
+function coop_main_menu.command_line()
+    local text = nil
+    if _G.level and level.command_line then
+        text = safe_call(level.command_line)
+    end
+    if not text and _G.command_line then
+        text = safe_call(_G.command_line)
+    end
+    return text and tostring(text) or ""
+end
+
+function coop_main_menu.is_own_runtime()
+    return string.find(coop_main_menu.command_line(), "-coop_game", 1, true) ~= nil
+end
+
+-- The launcher starts a session in -exec before the level loads. Reading that
+-- command line is more reliable than a marker file: an old marker from a
+-- previous run would otherwise make the menu silently start a second server.
+function coop_main_menu.session_state()
+    local cmd = coop_main_menu.command_line()
+
+    local listen_port = cmd:match("coop_listen%s+(%d+)")
+    if listen_port then
+        return "host", tonumber(listen_port) or DEFAULT_PORT
+    end
+
+    local connect_address = cmd:match("coop_connect%s+([^%s;]+)")
+    if connect_address then
+        local port = connect_address:match(":(%d+)$")
+        return "client", tonumber(port) or DEFAULT_PORT
+    end
+
+    return nil, nil
+end
+
+function coop_main_menu.host_port()
+    local _, command_port = coop_main_menu.session_state()
+    if command_port then return command_port end
+
+    local saved = tonumber(read_setting("coop_host_port", tostring(DEFAULT_PORT)))
+    if saved and saved >= 1 and saved <= 65535 then
+        return math.floor(saved)
+    end
+    return DEFAULT_PORT
+end
+
+function coop_main_menu.coop_active()
+    if not _G.coop or not coop.is_active then
+        return false
+    end
+    return safe_call(coop.is_active) == true
+end
+
+function coop_main_menu.player_name()
+    local mm = safe_call(function()
+        if _G.main_menu and main_menu.get_main_menu then
+            return main_menu.get_main_menu()
+        end
+        return nil
+    end)
+
+    if mm and mm.GetPlayerName then
+        local name = safe_call(mm.GetPlayerName, mm)
+        if name and tostring(name) ~= "" then
+            return tostring(name)
+        end
+    end
+    return "COOP_HOST"
+end
+
+function coop_main_menu.ensure_session()
+    local mode = coop_main_menu.session_state()
+    if mode then
+        log("[coop_main_menu] Reusing launcher co-op session (%s)", mode)
+        return true
+    end
+    if coop_main_menu.coop_active() then
+        return true
+    end
+
+    local console = safe_call(get_console)
+    if not console then
+        return false
+    end
+
+    local name = string.gsub(coop_main_menu.player_name(), "[^A-Za-z0-9_%-]", "_")
+    local port = coop_main_menu.host_port()
+    safe_call(console.execute, console, string.format("coop_listen %d %s", port, name))
+    log("[coop_main_menu] Started co-op host on port %d as %s", port, name)
+    return true
+end
+
+function coop_main_menu.current_difficulty()
+    local id = read_setting("coop_game_difficulty", DEFAULT_DIFFICULTY)
+    for _, entry in ipairs(DIFFICULTIES) do
+        if entry.id == id then return entry end
+    end
+    return DIFFICULTIES[2]
+end
+
+function coop_main_menu.difficulty_label()
+    return coop_main_menu.current_difficulty().label
+end
+
+function coop_main_menu.cycle_difficulty()
+    local current = coop_main_menu.current_difficulty()
+    for i, entry in ipairs(DIFFICULTIES) do
+        if entry.id == current.id then
+            local next_entry = DIFFICULTIES[(i % #DIFFICULTIES) + 1]
+            write_setting("coop_game_difficulty", next_entry.id)
+            return next_entry
+        end
+    end
+    return current
+end
+
+function coop_main_menu.start_new_game(menu, difficulty_id)
+    local chosen = difficulty_id or coop_main_menu.current_difficulty().id
+    write_setting("coop_game_difficulty", chosen)
+
+    -- The standalone own-exe path must enable the same pre-match lobby that
+    -- the launcher enables before starting the level.
+    write_setting("coop_lobby_mode", "1")
+    coop_main_menu.ensure_session()
+
+    local console = safe_call(get_console)
+    if console then
+        safe_call(console.execute, console, "g_game_difficulty " .. chosen)
+    end
+
+    if menu and menu.StartGame then
+        safe_call(menu.StartGame, menu)
+    end
+end
+
+function coop_main_menu.version_text(version)
+    local prefix = coop_main_menu.is_own_runtime() and "CLEAR SKY CO-OP" or "CLEAR SKY"
+    return prefix .. " " .. tostring(version or "")
+end
+
+return coop_main_menu

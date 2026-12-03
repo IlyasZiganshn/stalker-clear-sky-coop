@@ -1,5 +1,6 @@
 #pragma once
 
+struct lua_State;
 class CActor;
 class IGameObject;
 
@@ -12,9 +13,19 @@ void PublishLocalPlayer(CActor* actor);
 void OnLevelStop();
 void OnRender();
 bool IsRemoteDollId(u16 gameId);
+bool IsRemoteDollDowned(u16 gameId);
 u32 FindRemoteNetId(u16 gameId);
 bool GetRemotePeerName(u16 gameId, char* out, u32 capacity);
 bool IsPlayerOrDoll(IGameObject* obj);
+
+// Skin, status, downed protection and script-level coop module exports
+void RegisterScriptBindings(lua_State* luaState);
+void SetLocalSkinVisual(pcstr visualPath);
+pcstr GetLocalSkinVisual();
+void SetLocalDowned(bool downed);
+bool GetLocalDowned();
+bool AdjustIncomingHit(CActor* actor, float& power);
+bool ShouldPreventDeath(CActor* actor, IGameObject* who);
 
 // Task, infoportion and cutscene synchronization
 void OnReceiveInfo(pcstr infoId);

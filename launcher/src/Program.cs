@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Drawing;
 using System.Threading;
 using System.Diagnostics;
 using System.Windows.Forms;
@@ -20,6 +21,14 @@ namespace ClearSkyCoop.Launcher
                 SetProcessDPIAware();
             }
             catch { }
+
+            try
+            {
+                using (Graphics dpiProbe = Graphics.FromHwnd(IntPtr.Zero))
+                    Theme.InitScale(dpiProbe.DpiX);
+            }
+            catch { }
+
             if (args != null && args.Length > 0)
             {
                 string cmd = args[0].ToLowerInvariant();
@@ -51,11 +60,31 @@ namespace ClearSkyCoop.Launcher
                     return 1;
                 }
 
+                if (cmd == "--deploy-isolated")
+                {
+                    string vanilla = args.Length >= 2 ? args[1] : GameLocator.DetectGamePath();
+                    string isoRoot;
+                    string err;
+                    if (ModDeployer.DeployIsolatedRuntime(vanilla, out isoRoot, out err))
+                    {
+                        Console.WriteLine("ISOLATED_READY:" + isoRoot);
+                        return 0;
+                    }
+                    Console.Error.WriteLine("DEPLOY_ERROR:" + err);
+                    return 1;
+                }
+
                 if (cmd == "--host-cmd" && args.Length >= 2)
                 {
                     int port = int.Parse(args[1]);
-                    Console.WriteLine(SessionLauncher.BuildHostArgs(port));
+                    string name = args.Length >= 3 ? args[2] : "Player";
+                    Console.WriteLine(SessionLauncher.BuildHostArgs(port, name));
                     return 0;
+                }
+
+                if (cmd == "--test-launcher")
+                {
+                    return RunLauncherSelfTests() ? 0 : 1;
                 }
 
                 if (cmd == "--join-cmd" && args.Length >= 4)
@@ -118,6 +147,11 @@ namespace ClearSkyCoop.Launcher
                         }
                     }
                 }
+
+                if (cmd == "--test-nat")
+                {
+                    return NatTraversalService.RunAutomatedNatSelfTest() ? 0 : 1;
+                }
             }
 
             // Normal GUI launch
@@ -136,6 +170,64 @@ namespace ClearSkyCoop.Launcher
                 MessageBox.Show(ex.ToString(), "Launcher Crash Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
+        }
+
+        private static bool RunLauncherSelfTests()
+        {
+            string ip = NetworkHelper.GetLocalIpAddress();
+            Console.WriteLine("LOCAL_IP=" + ip);
+            if (string.IsNullOrEmpty(ip) || ip == "127.0.0.1")
+            {
+                Console.WriteLine("WARN: Loopback fallback IP detected");
+            }
+
+            string hostArgs = SessionLauncher.BuildHostArgs(27016, "Major Degtyarev", true);
+            if (!hostArgs.Contains("coop_listen 27016 Major_Degtyarev") || !hostArgs.Contains("-nogameintro"))
+            {
+                Console.Error.WriteLine("FAIL: BuildHostArgs mismatch: " + hostArgs);
+                return false;
+            }
+
+            LobbyServerInfo bad;
+            if (LobbyBeaconService.TryParseBeaconPacket("CS_COOP_BEACON_V1|Srv|Host|notaport|marsh|x|4", "192.168.1.10", out bad))
+            {
+                Console.Error.WriteLine("FAIL: Malformed beacon packet should have been rejected");
+                return false;
+            }
+
+            LobbyServerInfo good;
+            if (!LobbyBeaconService.TryParseBeaconPacket("CS_COOP_BEACON_V1|Zone Squad|Scar|27016|marsh|1|4", "192.168.1.10", out good) ||
+                good.Port != 27016 || good.CurrentPlayers != 1)
+            {
+                Console.Error.WriteLine("FAIL: Valid beacon packet failed to parse");
+                return false;
+            }
+
+            string tmpCfg = Path.Combine(Path.GetTempPath(), "csc_test_cfg_" + Guid.NewGuid().ToString("N") + ".ini");
+            try
+            {
+                LauncherConfig cfg = new LauncherConfig
+                {
+                    PlayerName = "Scar=One\nLine2",
+                    HostServerName = "Swamp=Coop",
+                    HostPort = 27099,
+                    DirectPort = "27099"
+                };
+                cfg.SaveTo(tmpCfg, false);
+                LauncherConfig loaded = LauncherConfig.LoadFrom(tmpCfg);
+                if (loaded.HostPort != 27099 || loaded.PlayerName.Contains("=") || loaded.PlayerName.Contains("\n"))
+                {
+                    Console.Error.WriteLine("FAIL: LauncherConfig sanitization roundtrip failed");
+                    return false;
+                }
+            }
+            finally
+            {
+                if (File.Exists(tmpCfg)) File.Delete(tmpCfg);
+            }
+
+            Console.WriteLine("LAUNCHER SELF TESTS PASSED");
+            return true;
         }
     }
 }

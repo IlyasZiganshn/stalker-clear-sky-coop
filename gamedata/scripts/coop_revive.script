@@ -1,0 +1,371 @@
+-- S.T.A.L.K.E.R.: Clear Sky Co-op Downed State & Revival System
+-- Handles teammate bleed-out countdown, [USE] hold resuscitation within 3.0m,
+-- centered revive progress HUD (modeled on revive_shape.xml), and network sync.
+
+local OP_REVIVE_PROGRESS = 20
+local OP_REVIVE_COMPLETE = 21
+
+local REVIVE_DURATION_SEC = 3.0
+local BLEEDOUT_DURATION_SEC = 30.0
+local REVIVE_RANGE_M = 3.0
+
+local is_initialized = false
+local was_downed = false
+local bleedout_rem = BLEEDOUT_DURATION_SEC
+local local_downed_locked = false
+
+local rescuing_net_id = nil
+local revive_progress = 0.0
+local last_progress_send_ms = 0
+local last_cmd_poll_ms = 0
+local test_hold_override = false
+
+local incoming_revive_pct = 0
+local incoming_revive_from = ""
+local incoming_revive_until_ms = 0
+
+local revive_hud = nil
+local revive_attached = false
+
+local function rlog(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    if not ok then msg = tostring(fmt) end
+    if log1 then
+        log1("* " .. msg)
+        if flush1 then flush1() end
+    elseif log then
+        log(msg)
+    end
+end
+
+class "UIReviveOverlay" (CUIScriptWnd)
+
+function UIReviveOverlay:__init() super()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    self:SetAutoDelete(false)
+
+    -- Centered prompt/circle box (modeled on revive_shape.xml around x=467,y=338)
+    self.bg = CUIStatic()
+    self.bg:SetAutoDelete(true)
+    self.bg:Init(372, 316, 280, 74)
+    pcall(function() self.bg:InitTexture("ui\\ui_noise", false) end)
+    self.bg:SetColor(GetARGB(200, 18, 24, 34))
+    self:AttachChild(self.bg)
+
+    self.lbl_title = CUIStatic()
+    self.lbl_title:SetAutoDelete(true)
+    self.lbl_title:Init(382, 322, 260, 24)
+    self.lbl_title:SetText("")
+    self.lbl_title:SetTextColor(255, 255, 230, 140)
+    self:AttachChild(self.lbl_title)
+
+    self.bar_bg = CUIStatic()
+    self.bar_bg:SetAutoDelete(true)
+    self.bar_bg:Init(392, 354, 240, 10)
+    self.bar_bg:SetColor(GetARGB(220, 40, 46, 56))
+    self:AttachChild(self.bar_bg)
+
+    self.bar_fill = CUIStatic()
+    self.bar_fill:SetAutoDelete(true)
+    self.bar_fill:Init(393, 355, 2, 8)
+    self.bar_fill:SetColor(GetARGB(245, 70, 230, 140))
+    self:AttachChild(self.bar_fill)
+
+    self.lbl_sub = CUIStatic()
+    self.lbl_sub:SetAutoDelete(true)
+    self.lbl_sub:Init(382, 368, 260, 18)
+    self.lbl_sub:SetText("")
+    self.lbl_sub:SetTextColor(255, 210, 224, 238)
+    self:AttachChild(self.lbl_sub)
+end
+
+function UIReviveOverlay:ShowStatus(title, sub, ratio, is_warning)
+    self.lbl_title:SetText(title or "")
+    self.lbl_sub:SetText(sub or "")
+    local r = math.max(0, math.min(1, ratio or 0))
+    self.bar_fill:SetWidth(math.max(2, math.floor(238 * r + 0.5)))
+    if is_warning then
+        self.lbl_title:SetTextColor(255, 255, 75, 75)
+        self.bar_fill:SetColor(GetARGB(245, 240, 65, 65))
+    else
+        self.lbl_title:SetTextColor(255, 110, 245, 165)
+        self.bar_fill:SetColor(GetARGB(245, 80, 235, 130))
+    end
+end
+
+local function attach_overlay()
+    if revive_attached or not level or not level.add_dialog_to_render then return end
+    if not revive_hud then
+        local ok, wnd = pcall(function() return UIReviveOverlay() end)
+        if not ok or not wnd then return end
+        revive_hud = wnd
+    end
+    pcall(function() level.add_dialog_to_render(revive_hud) end)
+    revive_attached = true
+end
+
+local function detach_overlay()
+    if not revive_attached then return end
+    if revive_hud and level and level.remove_dialog_to_render then
+        pcall(function() level.remove_dialog_to_render(revive_hud) end)
+    end
+    revive_attached = false
+end
+
+local function set_actor_health(target_hp)
+    if not db or not db.actor then return end
+    if db.actor.set_health_ex then
+        db.actor:set_health_ex(target_hp)
+    else
+        local cur = tonumber(db.actor.health) or 1.0
+        db.actor.health = target_hp - cur
+    end
+end
+
+local function restore_from_downed(rescuer_name)
+    if db and db.actor then
+        set_actor_health(0.45)
+        pcall(function() db.actor:restore_weapon() end)
+    end
+    if coop and coop.set_local_downed then
+        coop.set_local_downed(false)
+    end
+    if local_downed_locked and level and level.enable_input then
+        level.enable_input()
+        local_downed_locked = false
+    end
+    was_downed = false
+    bleedout_rem = BLEEDOUT_DURATION_SEC
+    incoming_revive_pct = 0
+    rlog("[coop_revive] Revived by %s! Health restored.", tostring(rescuer_name or "teammate"))
+end
+
+local function on_revive_progress(sender, data)
+    local target_str, pct_str = tostring(data or ""):match("^(%d+)|(%d+)$")
+    if not target_str then return end
+    local target_id = tonumber(target_str)
+    local my_id = coop and coop.local_net_id and coop.local_net_id() or 0
+    if target_id == my_id then
+        incoming_revive_pct = tonumber(pct_str) or 0
+        incoming_revive_until_ms = (time_global and time_global() or 0) + 600
+        local from_name = "Teammate"
+        for _, p in ipairs(coop.get_peers and coop.get_peers() or {}) do
+            if p.net_id == sender and p.name ~= "" then
+                from_name = p.name
+                break
+            end
+        end
+        incoming_revive_from = from_name
+    end
+end
+
+local function on_revive_complete(sender, data)
+    local target_id = tonumber(tostring(data or ""))
+    local my_id = coop and coop.local_net_id and coop.local_net_id() or 0
+    if target_id and target_id == my_id then
+        local from_name = "Teammate"
+        for _, p in ipairs(coop.get_peers and coop.get_peers() or {}) do
+            if p.net_id == sender and p.name ~= "" then
+                from_name = p.name
+                break
+            end
+        end
+        restore_from_downed(from_name)
+    end
+end
+
+local function poll_revive_cmd_file()
+    local fs = getFS()
+    if not fs then return end
+    local path = fs:update_path("$app_data_root$", "coop_revive_cmd.txt")
+    local f = io.open(path, "r")
+    if not f then return end
+    local content = f:read("*all") or ""
+    f:close()
+    os.remove(path)
+
+    for line in string.gmatch(content, "[^\r\n]+") do
+        local cmd = line:match("^%s*(.-)%s*$")
+        if cmd == "down_self" and db and db.actor and coop and coop.set_local_downed then
+            set_actor_health(0.08)
+            coop.set_local_downed(true)
+            rlog("[coop_revive] Forced local downed state via cmd (hp=%.2f)", tonumber(db.actor.health) or -1)
+        elseif cmd == "revive_hold" then
+            test_hold_override = true
+            local peers = coop and coop.get_peers and coop.get_peers() or {}
+            local my_pos = db and db.actor and db.actor:position()
+            rlog("[coop_revive] Activated test revive hold override (peers=%d)", #peers)
+            for _, p in ipairs(peers) do
+                if not p.is_local then
+                    local dist = -1
+                    if my_pos and p.x then
+                        local dx, dy, dz = p.x - my_pos.x, p.y - my_pos.y, p.z - my_pos.z
+                        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    end
+                    rlog("[coop_revive] Remote peer net_id=%s gid=%s downed=%s hp=%.2f dist=%.2f my=(%.1f,%.1f,%.1f) peer=(%.1f,%.1f,%.1f)",
+                        tostring(p.net_id), tostring(p.game_id), tostring(p.downed), tonumber(p.health) or -1, dist,
+                        my_pos and my_pos.x or -999, my_pos and my_pos.y or -999, my_pos and my_pos.z or -999,
+                        tonumber(p.x) or -999, tonumber(p.y) or -999, tonumber(p.z) or -999)
+                end
+            end
+        elseif cmd == "cancel_revive" then
+            test_hold_override = false
+        end
+    end
+end
+
+function init()
+    if is_initialized then return end
+    is_initialized = true
+    if coop_main and coop_main.register_event_handler then
+        coop_main.register_event_handler(OP_REVIVE_PROGRESS, on_revive_progress)
+        coop_main.register_event_handler(OP_REVIVE_COMPLETE, on_revive_complete)
+    end
+end
+
+function update(delta)
+    if not is_initialized then init() end
+    if not db or not db.actor or not db.actor:alive() then
+        detach_overlay()
+        return
+    end
+    if not coop or not coop.is_active or not coop.is_active() or (coop.peer_count and coop.peer_count() == 0) then
+        detach_overlay()
+        return
+    end
+    if coop_lobby and coop_lobby.is_active and coop_lobby.is_active() then
+        detach_overlay()
+        return
+    end
+
+    local now = time_global and time_global() or 0
+    if now - last_cmd_poll_ms > 150 then
+        last_cmd_poll_ms = now
+        poll_revive_cmd_file()
+    end
+
+    local downed = coop.is_local_downed and coop.is_local_downed() or false
+    if downed then
+        if not was_downed then
+            was_downed = true
+            bleedout_rem = BLEEDOUT_DURATION_SEC
+            pcall(function() db.actor:hide_weapon() end)
+            if level and level.disable_input then
+                level.disable_input()
+                local_downed_locked = true
+            end
+            rlog("[coop_revive] Local actor downed! Bleed-out timer started (%.0fs)", bleedout_rem)
+        end
+
+        if math.abs((tonumber(db.actor.health) or 0) - 0.08) > 0.01 then
+            set_actor_health(0.08)
+        end
+        if now > incoming_revive_until_ms then
+            bleedout_rem = bleedout_rem - (delta or 0.016)
+        end
+        if bleedout_rem <= 0 then
+            rlog("[coop_revive] Bleed-out timer expired!")
+            if local_downed_locked and level and level.enable_input then
+                level.enable_input()
+                local_downed_locked = false
+            end
+            coop.set_local_downed(false)
+            was_downed = false
+            db.actor:kill(db.actor)
+            detach_overlay()
+            return
+        end
+
+        attach_overlay()
+        if revive_hud then
+            if now <= incoming_revive_until_ms then
+                revive_hud:ShowStatus(
+                    string.format("BEING REVIVED BY %s", string.upper(incoming_revive_from)),
+                    string.format("%d%% complete (bleed-out paused)", incoming_revive_pct),
+                    incoming_revive_pct / 100.0,
+                    false
+                )
+            else
+                revive_hud:ShowStatus(
+                    "DOWNED - NEED REVIVAL!",
+                    string.format("Bleeding out in %.1fs...", bleedout_rem),
+                    bleedout_rem / BLEEDOUT_DURATION_SEC,
+                    true
+                )
+            end
+        end
+        return
+    elseif was_downed then
+        restore_from_downed("self")
+    end
+
+    -- Rescuer branch: find nearest downed teammate within REVIVE_RANGE_M
+    local peers = coop.get_peers and coop.get_peers() or {}
+    local my_pos = db.actor:position()
+    local nearest = nil
+    local nearest_dist = REVIVE_RANGE_M + 0.01
+
+    for _, p in ipairs(peers) do
+        if (not p.is_local) and p.downed and p.x then
+            local dx = p.x - my_pos.x
+            local dy = p.y - my_pos.y
+            local dz = p.z - my_pos.z
+            local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dist <= nearest_dist then
+                nearest = p
+                nearest_dist = dist
+            end
+        end
+    end
+
+    if not nearest then
+        rescuing_net_id = nil
+        revive_progress = 0.0
+        detach_overlay()
+        return
+    end
+
+    local use_held = (coop.is_use_held and coop.is_use_held()) or test_hold_override
+    if rescuing_net_id ~= nearest.net_id then
+        rescuing_net_id = nearest.net_id
+        revive_progress = 0.0
+    end
+
+    attach_overlay()
+    local tname = (nearest.name and nearest.name ~= "") and nearest.name or ("Partner " .. tostring(nearest.net_id))
+
+    if use_held then
+        revive_progress = math.min(1.0, revive_progress + ((delta or 0.016) / REVIVE_DURATION_SEC))
+        local pct = math.floor(revive_progress * 100 + 0.5)
+        if revive_hud then
+            revive_hud:ShowStatus(
+                string.format("REVIVING %s...", string.upper(tname)),
+                string.format("Hold [USE] - %d%%", pct),
+                revive_progress,
+                false
+            )
+        end
+        if now - last_progress_send_ms >= 150 then
+            last_progress_send_ms = now
+            coop.send_event(OP_REVIVE_PROGRESS, string.format("%u|%d", nearest.net_id, pct))
+        end
+        if revive_progress >= 1.0 then
+            coop.send_event(OP_REVIVE_COMPLETE, tostring(nearest.net_id))
+            rlog("[coop_revive] Completed revival of %s (net_id=%u)", tname, nearest.net_id)
+            revive_progress = 0.0
+            rescuing_net_id = nil
+            test_hold_override = false
+            detach_overlay()
+        end
+    else
+        revive_progress = math.max(0.0, revive_progress - (delta or 0.016) * 1.5)
+        if revive_hud then
+            revive_hud:ShowStatus(
+                string.format("%s IS DOWN!", string.upper(tname)),
+                string.format("Hold [USE] to revive (%.1fm)", nearest_dist),
+                revive_progress,
+                true
+            )
+        end
+    end
+end

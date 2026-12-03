@@ -63,31 +63,31 @@ target_link_libraries(net_sim PRIVATE coopnet Threads::Threads)
 if(WIN32)
     add_test(NAME coopnet_snap_relay
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
-            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_relay.ps1
+            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/tests/relay/test_relay.ps1
             -BuildDir ${CMAKE_BINARY_DIR})
     set_tests_properties(coopnet_snap_relay PROPERTIES TIMEOUT 60)
 
     add_test(NAME coopnet_move_relay
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
-            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_move_relay.ps1
+            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/tests/relay/test_move_relay.ps1
             -BuildDir ${CMAKE_BINARY_DIR})
     set_tests_properties(coopnet_move_relay PROPERTIES TIMEOUT 120)
 
     add_test(NAME coopnet_chat_relay
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
-            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_chat_relay.ps1
+            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/tests/relay/test_chat_relay.ps1
             -BuildDir ${CMAKE_BINARY_DIR})
     set_tests_properties(coopnet_chat_relay PROPERTIES TIMEOUT 120)
 
     add_test(NAME coopnet_world_relay
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
-            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_world_relay.ps1
+            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/tests/relay/test_world_relay.ps1
             -BuildDir ${CMAKE_BINARY_DIR})
     set_tests_properties(coopnet_world_relay PROPERTIES TIMEOUT 120)
 
     add_test(NAME coopnet_spawn_relay
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
-            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_spawn_relay.ps1
+            -File ${CMAKE_CURRENT_SOURCE_DIR}/scripts/tests/relay/test_spawn_relay.ps1
             -BuildDir ${CMAKE_BINARY_DIR})
     set_tests_properties(coopnet_spawn_relay PROPERTIES TIMEOUT 120)
 endif()

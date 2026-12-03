@@ -1,0 +1,19 @@
+diff --git a/src/xrGame/level_script.cpp b/src/xrGame/level_script.cpp
+index 3785135..db70d63 100644
+--- a/src/xrGame/level_script.cpp
++++ b/src/xrGame/level_script.cpp
+@@ -41,6 +41,7 @@
+ #include "UIZoneMap.h"
+ #include "xrCDB/xr_collide_defs.h"
+ #include "xrNetServer/NET_Messages.h"
++#include "coop/coop_player.h"
+ 
+ LPCSTR command_line() { return Core.Params; }
+ bool IsDynamicMusic() { return !!psActorFlags.test(AF_DYNAMIC_MUSIC); }
+@@ -981,4 +982,6 @@ void CLevel::script_register(lua_State* luaState)
+             jump_to_level(m_position, m_level_vertex_id, m_game_vertex_id, {});
+         })
+     ];
++
++    coop::RegisterScriptBindings(luaState);
+ }

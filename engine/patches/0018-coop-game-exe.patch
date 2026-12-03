@@ -1,0 +1,382 @@
+diff --git a/src/xr_3da/coop_game.vcxproj b/src/xr_3da/coop_game.vcxproj
+new file mode 100644
+index 0000000..00a9ef2
+--- /dev/null
++++ b/src/xr_3da/coop_game.vcxproj
+@@ -0,0 +1,138 @@
++<?xml version="1.0" encoding="utf-8"?>
++<Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
++  <ImportGroup Label="PropertySheets">
++    <Import Project="..\xray_project_configurations.props" />
++  </ImportGroup>
++  <PropertyGroup Label="Globals">
++    <VCProjectVersion>15.0</VCProjectVersion>
++    <ProjectGuid>{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}</ProjectGuid>
++    <RootNamespace>ClearSkyCoopGame</RootNamespace>
++    <ProjectName>ClearSkyCoopGame</ProjectName>
++  </PropertyGroup>
++  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
++  <ImportGroup Label="PropertySheets">
++    <Import Project="..\xray_project_configuration.props" />
++  </ImportGroup>
++  <PropertyGroup Label="Configuration" Condition="$(Configuration.Contains('Master Gold'))">
++    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
++  </PropertyGroup>
++  <PropertyGroup Label="Configuration">
++    <ConfigurationType>Application</ConfigurationType>
++  </PropertyGroup>
++  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
++  <ImportGroup Label="ExtensionSettings">
++  </ImportGroup>
++  <ImportGroup Label="Shared">
++  </ImportGroup>
++  <ImportGroup Label="PropertySheets">
++    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
++    <Import Project="..\xray.props" />
++  </ImportGroup>
++  <PropertyGroup Label="UserMacros" />
++  <PropertyGroup>
++    <TargetName>ClearSkyCoopGame</TargetName>
++  </PropertyGroup>
++  <PropertyGroup>
++    <CopyCppRuntimeToOutputDir>true</CopyCppRuntimeToOutputDir>
++  </PropertyGroup>
++  <ItemDefinitionGroup>
++    <ClCompile>
++    </ClCompile>
++    <Link>
++      <ProgramDatabaseFile>$(OutDir)$(ProjectName).pdb</ProgramDatabaseFile>
++      <ImportLibrary>$(xrLibDir)coop_game.lib</ImportLibrary>
++      <ImageHasSafeExceptionHandlers Condition="'$(Configuration)|$(Platform)'=='Release Master Gold|Win32'" />
++    </Link>
++    <Manifest>
++      <AdditionalManifestFiles>as-invoker-manifest-part.xml %(AdditionalManifestFiles)</AdditionalManifestFiles>
++    </Manifest>
++  </ItemDefinitionGroup>
++  <ItemGroup>
++    <ClCompile Include="coop_game_entry_point.cpp" />
++    <ClCompile Include="stdafx.cpp">
++      <PrecompiledHeader>Create</PrecompiledHeader>
++    </ClCompile>
++  </ItemGroup>
++  <ItemGroup>
++    <ProjectReference Include="$(SolutionDir)xrCore\xrCore.vcxproj">
++      <Project>{a0f7d1fb-59a7-4717-a7e4-96f37e91998e}</Project>
++    </ProjectReference>
++    <ProjectReference Include="$(SolutionDir)xrEngine\xrEngine.vcxproj">
++      <Project>{2578c6d8-660d-48ae-9322-7422f8664f06}</Project>
++    </ProjectReference>
++    <ProjectReference Include="$(SolutionDir)Layers\xrAPI\xrAPI.vcxproj">
++      <Project>{1daec516-e52c-4a3c-a4da-ae3553e6e0f8}</Project>
++    </ProjectReference>
++    <ProjectReference Include="..\Layers\xrRenderPC_GL\xrRender_GL.vcxproj">
++      <Project>{2c5af8c8-96a6-45b2-860b-5e9c9911ddd6}</Project>
++    </ProjectReference>
++    <ProjectReference Include="..\Layers\xrRenderPC_R4\xrRender_R4.vcxproj">
++      <Project>{ac9b12ed-a2d7-4337-a981-5bd8430e96d8}</Project>
++    </ProjectReference>
++    <ProjectReference Include="..\xrGame\xrGame.vcxproj">
++      <Project>{200652a6-043e-4634-8837-87983b3bd5e0}</Project>
++    </ProjectReference>
++  </ItemGroup>
++  <ItemGroup>
++    <ClInclude Include="resource.h" />
++    <ClInclude Include="stdafx.h" />
++  </ItemGroup>
++  <ItemGroup>
++    <ResourceCompile Include="resource.rc" />
++  </ItemGroup>
++  <ItemGroup>
++    <Image Include="splash_oxr.bmp" />
++    <Image Include="stalker_cop.ico" />
++    <Image Include="stalker_cs.ico" />
++    <Image Include="stalker_soc.ico" />
++  </ItemGroup>
++  <ItemGroup>
++    <CopyFileToFolders Include="..\..\sdk\binaries\$(PlatformShortName)\BugTrap.dll">
++      <FileType>Document</FileType>
++    </CopyFileToFolders>
++    <CopyFileToFolders Condition="'$(Platform)'=='Win32'" Include="..\..\sdk\binaries\$(PlatformShortName)\libcrypto-3.dll">
++      <FileType>Document</FileType>
++    </CopyFileToFolders>
++    <CopyFileToFolders Condition="'$(Platform)'=='x64'" Include="..\..\sdk\binaries\$(PlatformShortName)\libcrypto-3-x64.dll">
++      <FileType>Document</FileType>
++    </CopyFileToFolders>
++    <CopyFileToFolders Include="..\..\sdk\binaries\$(PlatformShortName)\soft_oal.dll">
++      <FileType>Document</FileType>
++    </CopyFileToFolders>
++    <CopyFileToFolders Include="..\..\sdk\binaries\$(PlatformShortName)\OpenAL32.dll">
++      <FileType>Document</FileType>
++    </CopyFileToFolders>
++    <CopyFileToFolders Include="$(WindowsSdkDir)Redist\D3D\$(PlatformShortName)\d3dcompiler_47.dll">
++      <FileType>Document</FileType>
++    </CopyFileToFolders>
++    <CopyFileToFolders Include="..\..\Externals\AGS_SDK\ags_lib\lib\amd_ags_$(PlatformShortName).dll">
++      <FileType>Document</FileType>
++    </CopyFileToFolders>
++    <CopyFileToFolders Include="..\..\sdk\binaries\$(PlatformShortName)\discord_game_sdk.dll">
++      <FileType>Document</FileType>
++    </CopyFileToFolders>
++    <CopyFileToFolders Include="..\..\sdk\binaries\$(PlatformShortName)\AnselSDK$(PlatformArchitecture).dll">
++      <FileType>Document</FileType>
++    </CopyFileToFolders>
++  </ItemGroup>
++  <ItemGroup>
++    <Natvis Include="..\OpenXRay.natvis" />
++  </ItemGroup>
++  <ItemGroup>
++    <None Include="packages.config" />
++  </ItemGroup>
++  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
++  <ImportGroup Label="ExtensionTargets">
++    <Import Project="..\packages\sdl2.nuget.redist.2.32.4\build\native\sdl2.nuget.redist.targets" Condition="Exists('..\packages\sdl2.nuget.redist.2.32.4\build\native\sdl2.nuget.redist.targets')" />
++    <Import Project="..\packages\sdl2.nuget.2.32.4\build\native\sdl2.nuget.targets" Condition="Exists('..\packages\sdl2.nuget.2.32.4\build\native\sdl2.nuget.targets')" />
++    <Import Project="..\packages\directxtex_desktop_2019.2024.10.29.1\build\native\directxtex_desktop_2019.targets" Condition="Exists('..\packages\directxtex_desktop_2019.2024.10.29.1\build\native\directxtex_desktop_2019.targets')" />
++  </ImportGroup>
++  <Target Name="EnsureNuGetPackageBuildImports" BeforeTargets="PrepareForBuild">
++    <PropertyGroup>
++      <ErrorText>This project references NuGet package(s) that are missing on this computer. Use NuGet Package Restore to download them.  For more information, see http://go.microsoft.com/fwlink/?LinkID=322105. The missing file is {0}.</ErrorText>
++    </PropertyGroup>
++    <Error Condition="!Exists('..\packages\sdl2.nuget.redist.2.32.4\build\native\sdl2.nuget.redist.targets')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\sdl2.nuget.redist.2.32.4\build\native\sdl2.nuget.redist.targets'))" />
++    <Error Condition="!Exists('..\packages\sdl2.nuget.2.32.4\build\native\sdl2.nuget.targets')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\sdl2.nuget.2.32.4\build\native\sdl2.nuget.targets'))" />
++    <Error Condition="!Exists('..\packages\directxtex_desktop_2019.2024.10.29.1\build\native\directxtex_desktop_2019.targets')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\directxtex_desktop_2019.2024.10.29.1\build\native\directxtex_desktop_2019.targets'))" />
++  </Target>
++</Project>
+\ No newline at end of file
+
+diff --git a/src/xr_3da/coop_game_entry_point.cpp b/src/xr_3da/coop_game_entry_point.cpp
+new file mode 100644
+index 0000000..b4a6440
+--- /dev/null
++++ b/src/xr_3da/coop_game_entry_point.cpp
+@@ -0,0 +1,172 @@
++#include "stdafx.h"
++
++#include "xrEngine/x_ray.h"
++#include "xrGame/xrGame.h"
++#include "Include/xrRender/xrRender.h"
++
++#if !defined(XR_PLATFORM_WINDOWS)
++#include <unistd.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <getopt.h>
++#endif
++
++// Always request high performance GPU
++extern "C"
++{
++// https://docs.nvidia.com/gameworks/content/technologies/desktop/optimus.htm
++XR_EXPORT u32 NvOptimusEnablement = 0x00000001; // NVIDIA Optimus
++
++// https://gpuopen.com/amdpowerxpressrequesthighperformance/
++XR_EXPORT u32 AmdPowerXpressRequestHighPerformance = 0x00000001; // PowerXpress or Hybrid Graphics
++}
++
++std::array<RendererModule*, 2> s_render_modules =
++{
++#ifdef XR_PLATFORM_WINDOWS
++    xray::render::render_r4::GetRendererModule(),
++#endif
++    xray::render::render_gl::GetRendererModule(),
++};
++
++struct tracy_raii
++{
++    ~tracy_raii()
++    {
++#ifdef TRACY_ENABLE
++        tracy::GetProfiler().RequestShutdown();
++        while (!tracy::GetProfiler().HasShutdownFinished())
++        {
++            std::this_thread::sleep_for(std::chrono::milliseconds(10));
++        }
++#endif
++    }
++};
++
++// Switches are matched as whole tokens: "-nogame" is a prefix of "-nogameintro",
++// and a plain strstr would silently disable the game module (no level, no menu,
++// just a black window) whenever the intro switch is passed.
++static bool hasSwitch(pcstr commandLine, pcstr name)
++{
++    const size_t length = xr_strlen(name);
++    for (pcstr cursor = strstr(commandLine, name); cursor != nullptr;
++         cursor = strstr(cursor + 1, name))
++    {
++        const char next = cursor[length];
++        if (next == '\0' || next == ' ' || next == '\t' || next == '"')
++            return true;
++    }
++    return false;
++}
++
++static char g_coopCommandLine[4096];
++
++// The launcher must keep its exact command line. This entry adds an internal
++// marker for game scripts without changing the arguments sent by the launcher.
++// The marker goes first: the engine's -exec parser strips quotes only when the
++// switch is the last token, so appending here would leak "-coop_game" into the
++// final coop_connect/coop_listen argument (for example the player's name).
++static pcstr prepare_coop_command_line(pcstr commandLine)
++{
++    const pcstr original = commandLine ? commandLine : "";
++    if (hasSwitch(original, "-coop_game"))
++    {
++        xr_strcpy(g_coopCommandLine, original);
++        return g_coopCommandLine;
++    }
++    xr_strcpy(g_coopCommandLine, "-coop_game");
++    if (*original)
++    {
++        xr_strcat(g_coopCommandLine, " ");
++        xr_strcat(g_coopCommandLine, original);
++    }
++    return g_coopCommandLine;
++}
++
++int entry_point(pcstr commandLine)
++{
++    commandLine = prepare_coop_command_line(commandLine);
++    tracy_raii raii;
++    auto* game = hasSwitch(commandLine, "-nogame") ? nullptr : &xrGame;
++
++    CApplication app{ commandLine, game, s_render_modules };
++
++    return app.Run();
++}
++
++#if defined(XR_PLATFORM_WINDOWS)
++int StackoverflowFilter(const int exceptionCode)
++{
++    if (exceptionCode == EXCEPTION_STACK_OVERFLOW)
++        return EXCEPTION_EXECUTE_HANDLER;
++    return EXCEPTION_CONTINUE_SEARCH;
++}
++
++int APIENTRY WinMain(HINSTANCE inst, HINSTANCE prevInst, char* commandLine, int cmdShow)
++{
++    int result = 0;
++    // BugTrap can't handle stack overflow exception, so handle it here
++    __try
++    {
++        result = entry_point(commandLine);
++    }
++    __except (StackoverflowFilter(GetExceptionCode()))
++    {
++        _resetstkoflw();
++        FATAL("stack overflow");
++    }
++
++    return result;
++}
++#else
++int main(int argc, char *argv[])
++{
++    int result = EXIT_FAILURE;
++
++    try
++    {
++        char* commandLine = nullptr;
++        int i;
++        if(argc > 1)
++        {
++            size_t sum = 1;
++            for(i = 1; i < argc; ++i)
++                sum += strlen(argv[i]) + 1;
++
++            commandLine = (char*)xr_malloc(sum);
++            ZeroMemory(commandLine, sum);
++
++            for(i = 1; i < argc; ++i)
++            {
++                strcat(commandLine, argv[i]);
++                strcat(commandLine, " ");
++            }
++
++            result = entry_point(commandLine);
++
++            xr_free(commandLine);
++        }
++        else
++            result = entry_point("");
++    }
++    catch (const std::overflow_error& e)
++    {
++        _resetstkoflw();
++        FATAL_F("stack overflow: %s", e.what());
++    }
++    catch (const std::runtime_error& e)
++    {
++        FATAL_F("runtime error: %s", e.what());
++    }
++    catch (const std::exception& e)
++    {
++        FATAL_F("exception: %s", e.what());
++    }
++    catch (...)
++    {
++    // this executes if f() throws std::string or int or any other unrelated type
++    }
++
++    return result;
++}
++#endif
+
+diff --git a/src/engine.sln b/src/engine.sln
+index b69bc97..d1d41bb 100644
+--- a/src/engine.sln
++++ b/src/engine.sln
+@@ -9,6 +9,13 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "XR_3DA", "xr_3da\xr_3da.vcx
+ 		{AC9B12ED-A2D7-4337-A981-5BD8430E96D8} = {AC9B12ED-A2D7-4337-A981-5BD8430E96D8}
+ 	EndProjectSection
+ EndProject
++Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ClearSkyCoopGame", "xr_3da\coop_game.vcxproj", "{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}"
++	ProjectSection(ProjectDependencies) = postProject
++		{200652A6-043E-4634-8837-87983B3BD5E0} = {200652A6-043E-4634-8837-87983B3BD5E0}
++		{2C5AF8C8-96A6-45B2-860B-5E9C9911DDD6} = {2C5AF8C8-96A6-45B2-860B-5E9C9911DDD6}
++		{AC9B12ED-A2D7-4337-A981-5BD8430E96D8} = {AC9B12ED-A2D7-4337-A981-5BD8430E96D8}
++	EndProjectSection
++EndProject
+ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "utils", "utils", "{89F6A7EE-3BBE-45D3-A8A8-5D9366CD987B}"
+ EndProject
+ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Externals", "Externals", "{2BFC806B-CE92-4EA4-8FE8-5F2EA54BA348}"
+@@ -112,6 +119,38 @@ Global
+ 	EndGlobalSection
+ 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+ 		{F4757631-E6E8-469B-AD5A-516BAA01DABD}.Debug|ARM.ActiveCfg = Debug|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Debug|ARM.ActiveCfg = Debug|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Debug|ARM.Build.0 = Debug|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Debug|ARM64.ActiveCfg = Debug|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Debug|ARM64.Build.0 = Debug|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Debug|x64.ActiveCfg = Debug|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Debug|x64.Build.0 = Debug|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Debug|x86.ActiveCfg = Debug|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Debug|x86.Build.0 = Debug|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Mixed|ARM.ActiveCfg = Mixed|ARM
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Mixed|ARM.Build.0 = Mixed|ARM
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Mixed|ARM64.ActiveCfg = Mixed|ARM64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Mixed|ARM64.Build.0 = Mixed|ARM64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Mixed|x64.ActiveCfg = Mixed|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Mixed|x64.Build.0 = Mixed|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Mixed|x86.ActiveCfg = Mixed|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Mixed|x86.Build.0 = Mixed|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release Master Gold|ARM.ActiveCfg = Release Master Gold|ARM
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release Master Gold|ARM.Build.0 = Release Master Gold|ARM
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release Master Gold|ARM64.ActiveCfg = Release Master Gold|ARM64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release Master Gold|ARM64.Build.0 = Release Master Gold|ARM64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release Master Gold|x64.ActiveCfg = Release Master Gold|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release Master Gold|x64.Build.0 = Release Master Gold|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release Master Gold|x86.ActiveCfg = Release Master Gold|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release Master Gold|x86.Build.0 = Release Master Gold|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release|ARM.ActiveCfg = Release|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release|ARM.Build.0 = Release|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release|ARM64.ActiveCfg = Release|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release|ARM64.Build.0 = Release|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release|x64.ActiveCfg = Release|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release|x64.Build.0 = Release|x64
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release|x86.ActiveCfg = Release|Win32
++		{6D8F1B3C-9A2E-4C7D-B1F5-0E3A8D6C4F27}.Release|x86.Build.0 = Release|Win32
+ 		{F4757631-E6E8-469B-AD5A-516BAA01DABD}.Debug|ARM.Build.0 = Debug|Win32
+ 		{F4757631-E6E8-469B-AD5A-516BAA01DABD}.Debug|ARM64.ActiveCfg = Debug|x64
+ 		{F4757631-E6E8-469B-AD5A-516BAA01DABD}.Debug|ARM64.Build.0 = Debug|x64

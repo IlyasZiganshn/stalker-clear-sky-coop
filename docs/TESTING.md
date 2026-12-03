@@ -7,6 +7,9 @@
 ## Подготовка
 
 1. Собрать движок: `./engine/apply.ps1`, затем `./engine/build.ps1` (Release x64).
+   Результат — `ClearSkyCoopGame.exe` и `xrEngine.exe` (fallback); патч
+   `engine/patches/0018-coop-game-exe.patch` добавляет собственную точку входа
+   с внутренним маркером `-coop_game`.
 2. Взять **две отдельные копии** установленной игры. В репозитории для этого
    отведены `local\game-host` и `local\game-client` (каталог `local/` не
    коммитится). Один каталог на два процесса не годится: логи, сейвы и кэш
@@ -15,38 +18,130 @@
    `./scripts/prepare_testcopy.ps1 -GameDir local\game-host`. Скрипт заменяет
    `fsgame.ltx` на движковый, чтобы `_appdata_` (логи, сейвы, кэш) оставалась
    внутри копии, а не в пути, прописанном инсталлятором.
-4. В каждую копию положить движок: `./scripts/deploy.ps1 -GameDir local\game-host`
-   (копирует только бинарники в `bin\x64`, `gamedata` не трогает;
-   `-IncludeSymbols` добавляет `.pdb`, это ~1 ГБ на копию).
-5. Убедиться, что копии не содержат файлов мода, которых нет в репозитории:
-   `gamedata` — только из установленной игры.
+4. В каждую копию положить движок и наш Lua-слой:
+   `./scripts/deploy.ps1 -GameDir local\game-host` (копирует бинарники в `bin\x64`
+   и `gamedata/` мода в копию; `-IncludeSymbols` добавляет `.pdb`, это ~1 ГБ на
+   копию).
+5. Убедиться, что в копиях нет чужих файлов мода: `gamedata/` должна содержать
+   только наш Lua-слой и файлы установленной игры, без распакованных архивов GSC.
 
-Установку игры, из которой сделаны копии, скрипты не изменяют.
+Установку игры, из которой сделаны копии, скрипты не изменяют. Для обычных игроков
+лаунчер использует не эти копии, а изолированный runtime `coop_game\` рядом с
+`ClearSkyCoopLauncher.exe`: оригинальные файлы игры остаются нетронутыми.
+
+Текущий статус: собственный exe, своё меню, лобби и полный локальный цикл
+двух процессов проверены и с `-SkipIntro`, и без него — 7/7 в каждом режиме,
+включая спавн кукол, движение, маркер, жест и story-flag RPC. Это не заменяет
+ручной playtest’а на двух физических машинах: полный кооперативный геймплей
+пока не считается подтверждённым. Отдельно лежащего
+`gamedata/scripts/dialogs_marsh.script` в пакете нет, но движок загружает
+оригинальный скрипт из архивов установленной игры; прогон без `-SkipIntro`
+на финальной сборке прошёл.
+
+Собственное меню дополнительно проверено нажатиями через pywinauto: пункт
+`DIFFICULTY` меняет сохранённую сложность, а `NEW CO-OP CAMPAIGN` создаёт хост
+на 27016 и открывает то же лобби, что и лаунчер. Нажатия `LOAD SAVED GAME` и
+`SETTINGS` открывают штатные диалоги загрузки и настроек; это подтверждено
+скриншотами `final_menu_load_after_enter.png`,
+`final_menu_settings_after_enter.png` и логами
+`own_menu_load_final.log`, `own_menu_settings_final.log` без `LUA error` и
+`FATAL ERROR`. Меню использует порт из фактической command line и не
+перезапускает уже созданную сессию; при запуске exe без лаунчера порт берётся
+из `coop_host_port` или 27016.
+
+## Smoke-проверка собственного входа в игру
+
+Это проверяет только запуск и меню, не co-op геймплей:
+
+```powershell
+cd coop_game
+.\bin\x64\ClearSkyCoopGame.exe -cs -nointro -force_flushlog
+```
+
+Рабочая директория — `coop_game`, потому что там лежит `fsgame.ltx`. Ожидаемо:
+
+- в логе `_appdata_coop_\logs\openxray_<user>.log` есть
+  `command line -coop_game -cs -nointro -force_flushlog`; маркер добавляет
+  собственный exe внутри, а лаунчер отправляет только свои аргументы;
+- в окне видны `NEW CO-OP CAMPAIGN`, `DIFFICULTY`, `LOAD SAVED GAME`,
+  `SETTINGS`, `CREDITS`, `QUIT TO WINDOWS`;
+- нажатие `DIFFICULTY` записывает выбранный режим в
+  `_appdata_coop_\coop_game_difficulty`;
+- нажатие `NEW CO-OP CAMPAIGN` создаёт хост на порту из command line или
+  из `coop_host_port`, включает лобби и начинает игру;
+- в логе нет `FATAL`, `SCRIPT RUNTIME ERROR` и ошибок Lua;
+- скриншот сохраняется в `local\screenshots\game_menu_smoke.png`.
+
+Если меню открылось, это не значит, что сессия играется: переход в уровень,
+спавн кукол и синхронизация действий проверяются отдельно нижними разделами.
 
 ## Автоматические прогоны
 
-Оба скрипта запускают по две копии, гасят их по таймауту и разбирают лог каждой
+Скрипты запускают по две копии, гасят их по таймауту и разбирают лог каждой
 стороны; код возврата 0 — обе стороны увидели друг друга.
 
 ```powershell
-./scripts/test_ingame_session.ps1 -ShowLogs   # меню, без загрузки уровня
-./scripts/test_coop_level.ps1 -ShowLogs       # уровень + куклы игроков
+./scripts/tests/coop/test_ingame_session.ps1 -ShowLogs   # меню, без загрузки уровня
+./scripts/tests/coop/test_coop_level.ps1 -ShowLogs       # уровень + куклы игроков
+./scripts/tests/coop/test_coop_full_campaign.ps1 -SkipIntro -ShowLogs  # весь локальный цикл
 ```
 
-- `test_ingame_session.ps1` (~1 мин) доказывает, что движок стартует, команды
-  `coop_*` зарегистрированы и UDP-рукопожатие с keepalive живут внутри игры.
-  Проверки: `host listening`, `host sees peer`, `client joined`.
+- `test_ingame_session.ps1` (~1 мин) доказывает, что собственный exe стартует,
+  команды `coop_*` зарегистрированы и UDP-рукопожатие с keepalive живут внутри
+  игры. Скрипт предпочитает `ClearSkyCoopGame.exe`, а `xrEngine.exe` использует
+  только если собственного exe нет. Проверки: `host listening`, `host sees peer`,
+  `client joined`.
 - `test_coop_level.ps1` (~5–8 мин, загрузка локации 2–4 мин) поднимает сессию и
   стартует уровень на обеих сторонах. Проверки: те же три плюс `host doll` и
   `client doll` — что каждая сторона получила спавн-блоб напарника и создала
   куклу в мире.
 
-Полезные ключи обоих скриптов: `-TimeoutSeconds`, `-Keep` (не гасить процессы,
+- `test_coop_full_campaign.ps1 -SkipIntro` (~2 мин) проходит весь локальный
+  цикл: handshake, лобби (скин/чат/Ready), New Game, куклы, движение, маркер,
+  жест, story-flag RPC, дверь/мир и проверку на фатальные ошибки. С `-SkipIntro`
+  проверка 5 намеренно не требует задачу и катсцену Марша: режим их пропускает.
+  Вместо этого она проверяет живые хуки `coop_story_flags`/`coop_cutscenes` и
+  реальный RPC `Synced pstor`. Без `-SkipIntro` проверка 5 по-прежнему требует
+  настоящие задание и катсцену; на финальной сборке этот путь также прошёл
+  7/7 (`local\screenshots\campaign_own_menu_fullintro.log`).
+
+Раньше лобби падало при `ShowDialog(true)`: `CUIEditBox` чата создавался без
+шрифта. Исправление — `self.edit_chat:SetFont(GetFontLetterica16Russian())`
+сразу после `Init(...)`; оно есть и в `gamedata`, и в изолированном
+`coop_game\gamedata`. Предупреждения `attempt to use non-existent INFOPORTION
+[coop_lh_*]` в логах лобби не фатальны.
+
+Полезные ключи этих скриптов: `-TimeoutSeconds`, `-Keep` (не гасить процессы,
 чтобы посмотреть глазами), `-ShowLogs` (печатать хвост логов), `-Port`,
 `-ClientName`. В копиях, запущенных вручную, логи лежат в
 `<копия>\_appdata_\logs\openxray_<user>.log`; прошлый запуск — рядом, `.bkp`.
 
-Перед прогоном стоит убить зависшие процессы: `Get-Process xrEngine | Stop-Process -Force`.
+Перед прогоном стоит убить зависшие процессы:
+`Get-Process ClearSkyCoopGame,xrEngine -ErrorAction SilentlyContinue | Stop-Process -Force`.
+
+## Итог проверки 2026-11-30
+
+Свежий `release\ClearSkyCoop_Player_Setup.zip` распакован в две независимые
+копии, из каждой развёрнут изолированный runtime; обе в статусе
+`ISOLATED_READY` запускают именно `ClearSkyCoopGame.exe`. На этих копиях прошли handshake
+(`local\screenshots\ingame_package_lobbyfix.log`), уровень с куклами
+(`coop_level_package_lobbyfix.log`) и полный локальный цикл 7/7
+(`campaign_package_lobbyfix.log`). Архив: 71 запись, 0 `.pdb`, маркер
+`-coop_game` в собственном exe, исправление шрифта лобби внутри ZIP;
+debug-маркеров в меню нет. Лаунчер: self test и lobby discovery зелёные,
+UIA E2E `1 passed` (предупреждение `0x8001010d` от UIA не влияет на результат),
+страницы отрисованы на 100/150/200% без перекрытий.
+
+Отдельно нажата кнопка **Start game** через UIA на вкладке host: процесс
+запустился с точными аргументами
+`-cs -nointro -force_flushlog -exec "coop_listen 27016 GuiSmoke; start server(all/single/alife/new)"`,
+в логе есть `-coop_game`, `coop: hosting on port 27016` и открытое лобби
+(`local\screenshots\gui_start_final_lobbyfix.log`). После обновления текста
+инструкций архив пересобран; на новой свежей распаковке снова прошли handshake
+(`ingame_final_instructions.log`) и полный локальный цикл 7/7
+(`campaign_final_instructions.log`). Инструкции в ZIP говорят о пройденном
+локальном цикле и отдельно требуют ручной playtest на двух машинах.
+Подробные числа — в `docs\MEASUREMENTS.md`.
 
 ## Ручной запуск сессии
 
@@ -60,17 +155,21 @@
 
 ```powershell
 # хост
-.\bin\x64\xrEngine.exe -cs -nointro -nogameintro -force_flushlog -exec "coop_listen 27016; start server(all/single/alife/new)"
+.\bin\x64\ClearSkyCoopGame.exe -cs -nointro -nogameintro -force_flushlog -exec "coop_listen 27016 Player; start server(all/single/alife/new)"
 # клиент
-.\bin\x64\xrEngine.exe -cs -nointro -nogameintro -force_flushlog -exec "coop_connect 127.0.0.1:27016 Tester; start server(all/single/alife/new)"
+.\bin\x64\ClearSkyCoopGame.exe -cs -nointro -nogameintro -force_flushlog -exec "coop_connect 127.0.0.1:27016 Tester; start server(all/single/alife/new)"
 ```
 
-`-nogameintro` пропускает вступительную катсцену новой игры. Без него мир после
-загрузки стоит: секвенсор замораживает обновление актора, и ни спавн кукол, ни
-пересылка ввода не начинаются. `-force_flushlog` нужен всегда: без него лог
-движка буферизуется и до выхода процесса в файле пусто. `start server(...)` —
-первое поле это имя реестра спавнов (`all.spawn`), а не локация;
-`start server(l01_escape/...)` падает с `Can't find spawn file`.
+`xrEngine.exe` можно подставить вместо `ClearSkyCoopGame.exe` только для
+проверки fallback-пути; основной путь — собственный exe.
+
+`-nogameintro` пропускает вступительную катсцену новой игры; `-force_flushlog`
+нужен всегда: без него лог движка буферизуется и до выхода процесса в файле
+пусто. Полный intro-путь без `-nogameintro` на финальной сборке проходит
+локальный автоматический цикл 7/7; ручной проход на двух машинах всё равно
+обязателен. `start server(...)` — первое поле это имя реестра спавнов
+(`all.spawn`), а не локация; `start server(l01_escape/...)` падает с
+`Can't find spawn file`.
 
 1. Хост: `coop_listen 27016`. В `coop_status` должно появиться
    `coop: hosting on port 27016`.
@@ -87,6 +186,31 @@
 путь отключён (`coop::BridgeActive()` в `CGamePersistent::OnAppDeactivate`).
 Тем не менее для ручных прогонов удобно `rs_always_active` в `user.ltx` — тогда
 симуляция идёт в обоих окнах независимо от фокуса.
+
+## Обязательный ручной playtest
+
+Smoke-запуск и автотесты не подтверждают, что кооператив реально играется.
+Минимальный протокол на двух машинах:
+
+1. В лаунчере нажать **Deploy runtime**; в **Settings** статус должен быть
+   `Isolated runtime ready`, в **Diagnostics** — `CO-OP RUNTIME: READY`.
+2. На хосте нажать **Start game** (или запустить
+   `coop_game\bin\x64\ClearSkyCoopGame.exe` с аргументами выше). В логе должна
+   быть строка `command line ... -coop_game`; в меню — `NEW CO-OP CAMPAIGN`,
+   `LOAD SAVED GAME`, `SETTINGS`.
+3. Нажать `NEW CO-OP CAMPAIGN`, дождаться загрузки уровня и убедиться, что
+   `coop_status` показывает хост на порту 27016.
+4. На второй машине подключиться через **Connect**/**Join game**; в
+   `coop_status` обеих сторон должен появиться пир, в логах —
+   `coop: remote player ... spawned`.
+5. Проверить п.1–8 таблицы выше: движение, куклы, чат, расстыковка levels и
+   перезагрузки. Отдельно открыть `SETTINGS` и `LOAD SAVED GAME`, убедиться,
+   что диалоги открываются и возвращают в меню.
+6. Сохранить скриншоты в `local\screenshots\`, логи/дампы через
+   `scripts\collect_diagnostics.ps1 -Zip`, результат записать в
+   `docs\MEASUREMENTS.md`.
+
+Пока этот протокол не пройден, в отчётах не писать, что co-op геймплей работает.
 
 ## Проверки
 

@@ -4,6 +4,35 @@
 local is_initialized = false
 local is_host = false
 local session_active = false
+local event_handlers = {}
+
+function register_event_handler(opcode, fn)
+    if opcode ~= nil and type(fn) == "function" then
+        event_handlers[opcode] = fn
+    end
+end
+
+function send_event(opcode, payload)
+    if coop and coop.send_event then
+        return coop.send_event(opcode, tostring(payload or ""))
+    end
+    return false
+end
+
+local function poll_script_events()
+    if not (coop and coop.poll_event) then return end
+    for _ = 1, 64 do
+        local ev = coop.poll_event()
+        if not ev then break end
+        local handler = event_handlers[ev.opcode]
+        if handler then
+            local ok, err = pcall(handler, ev.sender, ev.data, ev.opcode)
+            if not ok then
+                printf("! [coop_main] Event handler %s failed: %s", tostring(ev.opcode), tostring(err))
+            end
+        end
+    end
+end
 
 function init()
     if is_initialized then return end
@@ -37,7 +66,42 @@ function init()
         coop_lobby.init()
     end
 
+    -- Hook Squad HUD, Revival, Story Flags and World sync
+    if coop_hud and coop_hud.init then
+        coop_hud.init()
+    end
+
+    if coop_revive and coop_revive.init then
+        coop_revive.init()
+    end
+
+    if coop_story_flags and coop_story_flags.init then
+        coop_story_flags.init()
+    end
+
+    if coop_world and coop_world.init then
+        coop_world.init()
+    end
+
+    if coop_markers and coop_markers.init then
+        coop_markers.init()
+    end
+
+    if coop_gestures and coop_gestures.init then
+        coop_gestures.init()
+    end
+
     printf("[coop_main] Co-op campaign layer initialized.")
+end
+
+local function safe_update(name, mod, delta)
+    if mod and mod.update then
+        local ok, err = pcall(mod.update, delta)
+        if not ok and log1 then
+            log1("! [coop_main] " .. name .. ".update error: " .. tostring(err))
+            if flush1 then flush1() end
+        end
+    end
 end
 
 function update(delta)
@@ -45,17 +109,18 @@ function update(delta)
         init()
     end
 
-    if coop_tasks and coop_tasks.update then
-        coop_tasks.update(delta)
-    end
+    poll_script_events()
 
-    if coop_cutscenes and coop_cutscenes.update then
-        coop_cutscenes.update(delta)
-    end
-
-    if coop_lobby and coop_lobby.update then
-        coop_lobby.update(delta)
-    end
+    safe_update("coop_tasks", coop_tasks, delta)
+    safe_update("coop_cutscenes", coop_cutscenes, delta)
+    safe_update("coop_dialogs", coop_dialogs, delta)
+    safe_update("coop_lobby", coop_lobby, delta)
+    safe_update("coop_revive", coop_revive, delta)
+    safe_update("coop_hud", coop_hud, delta)
+    safe_update("coop_story_flags", coop_story_flags, delta)
+    safe_update("coop_world", coop_world, delta)
+    safe_update("coop_markers", coop_markers, delta)
+    safe_update("coop_gestures", coop_gestures, delta)
 end
 
 function set_role(host_mode)

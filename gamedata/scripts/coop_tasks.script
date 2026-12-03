@@ -1,13 +1,31 @@
 -- S.T.A.L.K.E.R.: Clear Sky Co-op Task Synchronizer
 -- Ensures tasks, objectives, and map targets match 100% on Host and Client.
 
+local OP_TASK_MAP_SPOT = 7
+local OP_REMOVE_TASK_SPOT = 16
+
 local active_tasks = {}
+local pending_tasks = {}
+local synced_map_spots = {}
 local hooks_installed = false
+local handlers_registered = false
 local in_receive_rpc = false
+local last_spot_sync_ms = 0
 
 local orig_give_task = nil
 local orig_task_callback = nil
 local orig_general_give_task = nil
+
+local function tlog(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    if not ok then msg = tostring(fmt) end
+    if log1 then
+        log1("* " .. msg)
+        if flush1 then flush1() end
+    elseif log then
+        log(msg)
+    end
+end
 
 function install_hooks()
     if hooks_installed then return end
@@ -20,7 +38,7 @@ function install_hooks()
                     orig_give_task(self, task_id, community)
                     on_task_given(task_id)
                 end
-                printf("[coop_tasks] Hooked CRandomTask.give_task")
+                tlog("[coop_tasks] Hooked CRandomTask.give_task")
             end
 
             if not orig_task_callback and task_manager.CRandomTask.task_callback then
@@ -36,20 +54,30 @@ function install_hooks()
                         end
                     end
                 end
-                printf("[coop_tasks] Hooked CRandomTask.task_callback")
+                tlog("[coop_tasks] Hooked CRandomTask.task_callback")
             end
         end
 
         if task_objects and task_objects.CGeneralTask and not orig_general_give_task and task_objects.CGeneralTask.give_task then
             orig_general_give_task = task_objects.CGeneralTask.give_task
-            task_objects.CGeneralTask.give_task = function(self, community)
+            local wrapped_give = function(self, community)
+                if self.status == "selected" then
+                    return
+                end
                 orig_general_give_task(self, community)
                 local tid = self.id or self.base_id or (self.entity_id and tostring(self.entity_id))
                 if tid then
                     on_task_given(tid)
                 end
             end
-            printf("[coop_tasks] Hooked CGeneralTask.give_task")
+            task_objects.CGeneralTask.give_task = wrapped_give
+            for _, cls_name in ipairs({"CStorylineTask", "CEliminateSmartTask", "CCaptureSmartTask", "CDefendSmartTask", "CDefendSmartDelayTask", "CRewardTask", "CBringItemTask", "CRecoverItemTask"}) do
+                local cls = task_objects[cls_name]
+                if cls and cls.give_task == orig_general_give_task then
+                    cls.give_task = wrapped_give
+                end
+            end
+            tlog("[coop_tasks] Hooked CGeneralTask.give_task")
         end
 
         if orig_give_task or orig_general_give_task then
@@ -58,29 +86,46 @@ function install_hooks()
     end)
 end
 
+local function on_task_spot_event(sender, data)
+    local tid, spot_type, hint = tostring(data or ""):match("^([^|]+)|([^|]+)|?(.*)$")
+    if not tid or not level or not db or not db.actor then return end
+    synced_map_spots[tid] = { spot = spot_type, hint = hint }
+    tlog("[coop_tasks] Synced task map spot: %s (%s)", tid, spot_type)
+end
+
+local function on_remove_task_spot_event(sender, data)
+    local tid = tostring(data or "")
+    synced_map_spots[tid] = nil
+end
+
 function init()
-    printf("[coop_tasks] Initializing task synchronization...")
+    tlog("[coop_tasks] Initializing task synchronization...")
+    if not handlers_registered and coop_main and coop_main.register_event_handler then
+        coop_main.register_event_handler(OP_TASK_MAP_SPOT, on_task_spot_event)
+        coop_main.register_event_handler(OP_REMOVE_TASK_SPOT, on_remove_task_spot_event)
+        handlers_registered = true
+    end
     install_hooks()
 end
 
 function on_task_given(task_id)
     if not task_id or in_receive_rpc then return end
     active_tasks[task_id] = "selected"
-    printf("[coop_tasks] Task given: %s", tostring(task_id))
+    tlog("[coop_tasks] Task given: %s", tostring(task_id))
     send_task_rpc("GIVE", task_id)
 end
 
 function on_task_completed(task_id)
     if not task_id or in_receive_rpc then return end
     active_tasks[task_id] = "completed"
-    printf("[coop_tasks] Task completed: %s", tostring(task_id))
+    tlog("[coop_tasks] Task completed: %s", tostring(task_id))
     send_task_rpc("COMPLETE", task_id)
 end
 
 function on_task_failed(task_id)
     if not task_id or in_receive_rpc then return end
     active_tasks[task_id] = "failed"
-    printf("[coop_tasks] Task failed: %s", tostring(task_id))
+    tlog("[coop_tasks] Task failed: %s", tostring(task_id))
     send_task_rpc("FAIL", task_id)
 end
 
@@ -95,25 +140,42 @@ end
 
 function receive_task_rpc(action, task_id, state_val, obj_val)
     if not task_id then return end
-    printf("[coop_tasks] Received task RPC: action=%s, task=%s, state=%s", tostring(action), tostring(task_id), tostring(state_val))
+    tlog("[coop_tasks] Received task RPC: action=%s, task=%s, state=%s", tostring(action), tostring(task_id), tostring(state_val))
     active_tasks[task_id] = action
 
     local tm = task_manager and task_manager.get_task_manager and task_manager.get_task_manager()
-    if not tm then return end
+    if not tm or not db or not db.actor then
+        table.insert(pending_tasks, { action = action, task_id = task_id, state_val = state_val, obj_val = obj_val })
+        return
+    end
 
     in_receive_rpc = true
-    pcall(function()
+    local ok, err = pcall(function()
         if action == "GIVE" then
-            if tm.task_info and tm.task_info[task_id] == nil then
-                for k, v in pairs(tm.inited_tasks or {}) do
-                    if v.base_id == task_id or v.id == task_id or tostring(v.entity_id) == tostring(task_id) or k == tostring(task_id) then
-                        if v.status ~= "selected" then
-                            v:give_task(v.community or "csky")
-                        end
+            local already_given = false
+            for k, v in pairs(tm.inited_tasks or {}) do
+                if v.base_id == task_id or v.id == task_id or tostring(v.entity_id) == tostring(task_id) or k == tostring(task_id) then
+                    if v.status == "selected" then
+                        already_given = true
+                    else
+                        v:give_task(v.community or "csky")
+                        already_given = true
                     end
                 end
-                if tm.give_task and tm.task_info[task_id] == nil then
+            end
+            if not already_given and tm.task_info and tm.task_info[task_id] ~= nil then
+                if tm.task_info[task_id].status ~= "selected" and tm.give_task then
                     tm:give_task(task_id)
+                end
+                already_given = true
+            end
+            if not already_given and tm.select_task and tm.task_ini and tm.task_ini:section_exist(task_id) then
+                local ttype = tm.task_ini:line_exist(task_id, "type") and tm.task_ini:r_string(task_id, "type") or "storyline"
+                if ttype == "storyline" then
+                    local t = tm:select_task("storyline", task_id, "csky")
+                    if t and t.status ~= "selected" then
+                        t:give_task("csky")
+                    end
                 end
             end
         elseif action == "COMPLETE" or (action == "STATE" and tonumber(state_val) == 2) then
@@ -141,10 +203,42 @@ function receive_task_rpc(action, task_id, state_val, obj_val)
         end
     end)
     in_receive_rpc = false
+    if not ok then
+        tlog("[coop_tasks] receive_task_rpc error: %s", tostring(err))
+    end
 end
 
 function update(delta)
     if not hooks_installed then
         install_hooks()
+    end
+
+    if #pending_tasks > 0 and task_manager and task_manager.get_task_manager and db and db.actor then
+        local tm = task_manager.get_task_manager()
+        if tm then
+            local queue = pending_tasks
+            pending_tasks = {}
+            for _, item in ipairs(queue) do
+                receive_task_rpc(item.action, item.task_id, item.state_val, item.obj_val)
+            end
+        end
+    end
+
+    local now = time_global and time_global() or 0
+    if coop and coop.is_host and coop.is_host() and now - last_spot_sync_ms > 2000 then
+        last_spot_sync_ms = now
+        local tm = task_manager and task_manager.get_task_manager and task_manager.get_task_manager()
+        if tm and tm.task_info and coop.send_event then
+            for _, t in pairs(tm.task_info) do
+                if t and t.status == "selected" and t.spot and t.target then
+                    local tid = t.base_id or t.id or tostring(t.entity_id)
+                    if tid and not synced_map_spots[tid] then
+                        synced_map_spots[tid] = true
+                        coop.send_event(OP_TASK_MAP_SPOT, string.format("%s|%s|%s",
+                            tostring(tid), tostring(t.spot), tostring(t.name or tid)))
+                    end
+                end
+            end
+        end
     end
 end

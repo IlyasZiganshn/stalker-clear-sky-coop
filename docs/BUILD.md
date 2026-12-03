@@ -47,11 +47,13 @@ CMake и Ninja ставятся вместе с C++-нагрузкой Visual St
 `tools/_local/` при первом запуске. Игра для сборки не нужна — только для запуска.
 
 Наши патчи из `engine/patches/` применяются поверх зафиксированного коммита
-(см. `engine/README.md`). Собранный `xrEngine.exe` кладётся в каталог установленной
-игры (не в репозиторий).
+(см. `engine/README.md`). Собранные бинарники кладутся в изолированный runtime
+`coop_game\bin\x64\`: основной `ClearSkyCoopGame.exe`, `xrEngine.exe` остаётся
+fallback. В репозиторий готовые бинарники не коммитятся.
 
 Требования к движку: x64, MSVC 2022, Windows SDK 10. Проверено: сборка проходит,
-результат — `engine/src/bin/x64/Release/xrEngine.exe` (см. `engine/README.md`).
+результат — `engine/src/bin/x64/Release/ClearSkyCoopGame.exe` и
+`engine/src/bin/x64/Release/xrEngine.exe` (см. `engine/README.md`).
 
 ## Запуск тестовой сессии
 
@@ -92,20 +94,23 @@ coop_stop
 
 ```powershell
 # хост
-.\bin\x64\xrEngine.exe -cs -nointro -nogameintro -force_flushlog -exec "coop_listen 27016; start server(all/single/alife/new)"
+.\bin\x64\ClearSkyCoopGame.exe -cs -nointro -nogameintro -force_flushlog -exec "coop_listen 27016 Player; start server(all/single/alife/new)"
 # клиент
-.\bin\x64\xrEngine.exe -cs -nointro -nogameintro -force_flushlog -exec "coop_connect 127.0.0.1:27016 Tester; start server(all/single/alife/new)"
+.\bin\x64\ClearSkyCoopGame.exe -cs -nointro -nogameintro -force_flushlog -exec "coop_connect 127.0.0.1:27016 Tester; start server(all/single/alife/new)"
 ```
 
+`xrEngine.exe` в этих примерах используется только как fallback, если собственный
+`ClearSkyCoopGame.exe` отсутствует.
+
 `-force_flushlog` обязателен: без него лог буферизуется и до выхода процесса
-пуст. `-nogameintro` пропускает вступительную катсцену, которую новая игра
-запускает сразу после загрузки уровня: секвенсор замораживает обновление актора,
-поэтому до его конца не происходит ничего сетевого (кукла не спавнится, ввод не
-публикуется), а руками её приходится ждать. Сама загрузка уровня занимает ~25 с.
+пуст. `-nogameintro` пропускает вступительную катсцену и ускоряет smoke-тесты.
+Полный путь без этого переключателя тоже проверен: автоматический локальный
+цикл проходит 7/7. При ручном прогоне катсцену всё равно придётся досмотреть
+или пропустить через меню. Сама загрузка уровня занимает ~25 с.
 `start server(<спавн>/<тип игры>/<alife>/new)` берёт имя реестра спавнов
 (`all.spawn`), а не локацию.
 
-Две копии на одной машине проверяются скриптами: `./scripts/test_ingame_session.ps1`
-(рукопожатие в меню) и `./scripts/test_coop_level.ps1` (сессия плюс загруженный
+Две копии на одной машине проверяются скриптами: `./scripts/tests/coop/test_ingame_session.ps1`
+(рукопожатие в меню) и `./scripts/tests/coop/test_coop_level.ps1` (сессия плюс загруженный
 уровень и куклы игроков). Оба разбирают логи сторон и возвращают 0 только если
 обе стороны увидели друг друга.

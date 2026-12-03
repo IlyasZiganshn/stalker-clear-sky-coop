@@ -19,7 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $source = Join-Path (Split-Path -Parent $PSScriptRoot) 'engine\src\bin\x64\Release'
-if (-not (Test-Path (Join-Path $source 'xrEngine.exe'))) {
+if (-not ((Test-Path (Join-Path $source 'ClearSkyCoopGame.exe')) -or (Test-Path (Join-Path $source 'xrEngine.exe')))) {
     Write-Host "deploy: no built engine in $source, run ./engine/build.ps1 first"
     exit 1
 }
